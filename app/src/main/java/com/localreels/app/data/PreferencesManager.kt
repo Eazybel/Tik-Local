@@ -99,6 +99,13 @@ class PreferencesManager(context: Context) {
         }
     }
 
+    /** Records a move destination: [path] goes first and only the 3 most recent are kept. */
+    suspend fun recordDestination(path: String) {
+        store.edit { prefs ->
+            prefs[Keys.PINNED_FOLDERS] = withRecent(prefs.pinned(), path).joinToString(SEPARATOR)
+        }
+    }
+
     // ---- Favorites ----
     val favoriteUris: Flow<Set<String>> = data.map { it[Keys.FAVORITE_URIS].orEmpty() }.distinctUntilChanged()
 
@@ -140,8 +147,12 @@ class PreferencesManager(context: Context) {
     private fun Preferences.pinned(): List<String> =
         this[Keys.PINNED_FOLDERS]?.split(SEPARATOR)?.filter { it.isNotEmpty() }.orEmpty()
 
-    private companion object {
+    companion object {
         const val MAX_PINNED = 3
-        const val SEPARATOR = "\n"
+        private const val SEPARATOR = "\n"
+
+        /** Pure MRU helper shared with the ViewModel's optimistic state. */
+        fun withRecent(current: List<String>, path: String): List<String> =
+            (listOf(path) + current.filterNot { it == path }).take(MAX_PINNED)
     }
 }
