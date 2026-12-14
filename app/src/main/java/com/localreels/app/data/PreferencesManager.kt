@@ -1,0 +1,147 @@
+package com.localreels.app.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+private val Context.playerDataStore by preferencesDataStore(name = "player_prefs")
+
+class PreferencesManager(context: Context) {
+
+    private val store = context.applicationContext.playerDataStore
+
+    private object Keys {
+        val SELECTED_FOLDER = stringPreferencesKey("selected_folder")
+        val LAST_VIDEO_URI = stringPreferencesKey("last_video_uri")
+        val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
+        val IS_MUTED = booleanPreferencesKey("is_muted")
+        val IS_LOOPING = booleanPreferencesKey("is_looping")
+        val PINNED_FOLDERS = stringPreferencesKey("pinned_folders") // ordered, '\n'-separated
+        val FAVORITE_URIS = stringSetPreferencesKey("favorite_uris")
+        val TRASHED_URIS = stringSetPreferencesKey("trashed_uris")
+    }
+
+    private val data: Flow<Preferences> = store.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    // ---- Selected folder (null = all folders) ----
+    val selectedFolder: Flow<String?> = data.map { it[Keys.SELECTED_FOLDER] }.distinctUntilChanged()
+
+    suspend fun setSelectedFolder(relativePath: String?) {
+        store.edit { prefs ->
+            if (relativePath == null) {
+                prefs.remove(Keys.SELECTED_FOLDER)
+            } else {
+                prefs[Keys.SELECTED_FOLDER] = relativePath
+            }
+        }
+    }
+
+    // ---- Last watched video and position ----
+    val lastVideoUri: Flow<String?> = data.map { it[Keys.LAST_VIDEO_URI] }.distinctUntilChanged()
+    val lastPositionMs: Flow<Long> = data.map { it[Keys.LAST_POSITION_MS] ?: 0L }.distinctUntilChanged()
+
+    /** Saves URI and position in one atomic write. */
+    suspend fun saveLastPlayback(videoUri: String, positionMs: Long) {
+        store.edit { prefs ->
+            prefs[Keys.LAST_VIDEO_URI] = videoUri
+            prefs[Keys.LAST_POSITION_MS] = positionMs.coerceAtLeast(0L)
+        }
+    }
+
+    // ---- Mute and loop (looping defaults to on, like a short-video feed) ----
+    val isMuted: Flow<Boolean> = data.map { it[Keys.IS_MUTED] ?: false }.distinctUntilChanged()
+
+    suspend fun setMuted(muted: Boolean) {
+        store.edit { it[Keys.IS_MUTED] = muted }
+    }
+
+    val isLooping: Flow<Boolean> = data.map { it[Keys.IS_LOOPING] ?: true }.distinctUntilChanged()
+
+    suspend fun setLooping(looping: Boolean) {
+        store.edit { it[Keys.IS_LOOPING] = looping }
+    }
+
+    // ---- Pinned destination folders (max 3, order preserved) ----
+    val pinnedFolders: Flow<List<String>> = data.map { it.pinned() }.distinctUntilChanged()
+
+    /** @return false if three folders are already pinned and [path] is not one of them. */
+    suspend fun pinFolder(path: String): Boolean {
+        var accepted = true
+        store.edit { prefs ->
+            val current = prefs.pinned()
+            if (path !in current) {
+                if (current.size < MAX_PINNED) {
+                    prefs[Keys.PINNED_FOLDERS] = (current + path).joinToString(SEPARATOR)
+                } else {
+                    accepted = false
+                }
+            }
+        }
+        return accepted
+    }
+
+    suspend fun unpinFolder(path: String) {
+        store.edit { prefs ->
+            prefs[Keys.PINNED_FOLDERS] = prefs.pinned().filterNot { it == path }.joinToString(SEPARATOR)
+        }
+    }
+
+    // ---- Favorites ----
+    val favoriteUris: Flow<Set<String>> = data.map { it[Keys.FAVORITE_URIS].orEmpty() }.distinctUntilChanged()
+
+    /** @return the new favorite state of [videoUri]. */
+    suspend fun toggleFavorite(videoUri: String): Boolean {
+        var isFavoriteNow = false
+        store.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_URIS].orEmpty()
+            isFavoriteNow = videoUri !in current
+            prefs[Keys.FAVORITE_URIS] = if (isFavoriteNow) current + videoUri else current - videoUri
+        }
+        return isFavoriteNow
+    }
+
+    // ---- In-app trash ----
+    val trashedUris: Flow<Set<String>> = data.map { it[Keys.TRASHED_URIS].orEmpty() }.distinctUntilChanged()
+
+    /** Marks a video as trashed and drops it from favorites. */
+    suspend fun moveToTrash(videoUri: String) {
+        store.edit { prefs ->
+            prefs[Keys.TRASHED_URIS] = prefs[Keys.TRASHED_URIS].orEmpty() + videoUri
+            prefs[Keys.FAVORITE_URIS] = prefs[Keys.FAVORITE_URIS].orEmpty() - videoUri
+        }
+    }
+
+    suspend fun restoreFromTrash(videoUri: String) {
+        store.edit { prefs ->
+            prefs[Keys.TRASHED_URIS] = prefs[Keys.TRASHED_URIS].orEmpty() - videoUri
+        }
+    }
+
+    /** Call after the files are really deleted. */
+    suspend fun removeFromTrash(videoUris: Collection<String>) {
+        store.edit { prefs ->
+            prefs[Keys.TRASHED_URIS] = prefs[Keys.TRASHED_URIS].orEmpty() - videoUris.toSet()
+        }
+    }
+
+    private fun Preferences.pinned(): List<String> =
+        this[Keys.PINNED_FOLDERS]?.split(SEPARATOR)?.filter { it.isNotEmpty() }.orEmpty()
+
+    private companion object {
+        const val MAX_PINNED = 3
+        const val SEPARATOR = "\n"
+    }
+}
