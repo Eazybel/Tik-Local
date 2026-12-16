@@ -121,6 +121,13 @@ class ExoPlayerPool(context: Context) {
         return slots.firstOrNull { it.uri == uri }?.player
     }
 
+    /**
+     * The player currently holding [uri], regardless of list indices. After an optimistic delete or move the
+     * indices shift before [prepareWindow] runs again, but the neighbour's player is already prepared for its
+     * URI, so looking it up by URI never returns the wrong player.
+     */
+    fun getPlayerForUri(uri: Uri): ExoPlayer? = slots.firstOrNull { it.uri == uri }?.player
+
     fun setMuted(muted: Boolean) {
         this.muted = muted
         slots.forEach { it.player.volume = if (muted) 0f else 1f }

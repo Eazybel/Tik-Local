@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    SurfaceView-backed PlayerView: video is composited by the hardware overlay, not drawn into the view
+    hierarchy. The shutter is transparent so the Compose thumbnail above it stays visible until the first frame.
+-->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:keep_content_on_player_reset="true"
+    app:resize_mode="fit"
+    app:show_buffering="never"
+    app:shutter_background_color="@android:color/transparent"
+    app:surface_type="surface_view"
+    app:use_controller="false" />

@@ -1,0 +1,244 @@
+package com.localreels.app.ui
+
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.VerticalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import coil3.ImageLoader
+import com.localreels.app.model.LocalVideo
+import com.localreels.app.player.ExoPlayerPool
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+
+/** Pages a single fling may travel. Above 1 so a hard fling can cross several videos, which fling protection handles. */
+private const val MAX_FLING_PAGES = 6
+
+/** Thumbnails prefetched on each side of the settled page so even a hard fling lands on cached frames. */
+private const val PREFETCH_RADIUS = 3
+
+/** Within this distance of the end, a saved resume position restarts the video instead. */
+private const val RESUME_END_MARGIN_MS = 1_000L
+
+@Composable
+fun rememberExoPlayerPool(): ExoPlayerPool {
+    val context = LocalContext.current
+    val pool = remember { ExoPlayerPool(context) }
+    DisposableEffect(pool) { onDispose { pool.releaseAll() } }
+    return pool
+}
+
+@Composable
+fun VideoFeedScreen(
+    viewModel: VideoFeedViewModel = viewModel(),
+    exoPlayerPool: ExoPlayerPool = rememberExoPlayerPool(),
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val thumbnailLoader = rememberThumbnailLoader()
+    var resumeConsumed by remember { mutableStateOf(false) }
+
+    val view = LocalView.current
+    DisposableEffect(view) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
+
+    // Persisted settings flow into the pool (it also applies them to players it creates later).
+    LaunchedEffect(exoPlayerPool, state.isMuted) { exoPlayerPool.setMuted(state.isMuted) }
+    LaunchedEffect(exoPlayerPool, state.isLooping) { exoPlayerPool.setLooping(state.isLooping) }
+
+    Box(Modifier.fillMaxSize().background(Color.Black)) {
+        when {
+            state.isLoading -> Unit
+            state.videos.isEmpty() -> Text(
+                text = "No videos found",
+                color = Color.White.copy(alpha = 0.7f),
+                modifier = Modifier.align(Alignment.Center),
+            )
+            else -> FeedPager(
+                videos = state.videos,
+                isUiHidden = state.isUiHidden,
+                isSpeed2x = state.isSpeed2x,
+                isLooping = state.isLooping,
+                resumeVideoUri = if (resumeConsumed) null else state.resumeVideoUri,
+                resumePositionMs = state.resumePositionMs,
+                pool = exoPlayerPool,
+                thumbnailLoader = thumbnailLoader,
+                onResumeConsumed = { resumeConsumed = true },
+                onSpeed2xChange = { active ->
+                    viewModel.setSpeed2x(active)
+                    exoPlayerPool.setPlaybackSpeed(if (active) 2.0f else 1.0f)
+                },
+                onRestoreUi = viewModel::toggleHideUi,
+                onSaveResume = viewModel::saveResumePosition,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeedPager(
+    videos: List<LocalVideo>,
+    isUiHidden: Boolean,
+    isSpeed2x: Boolean,
+    isLooping: Boolean,
+    resumeVideoUri: String?,
+    resumePositionMs: Long,
+    pool: ExoPlayerPool,
+    thumbnailLoader: ImageLoader,
+    onResumeConsumed: () -> Unit,
+    onSpeed2xChange: (Boolean) -> Unit,
+    onRestoreUi: () -> Unit,
+    onSaveResume: (videoUri: String, positionMs: Long) -> Unit,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // ---- initial resume: decided once, when the feed first appears ----
+    val resumeIndex = remember { videos.indexOfFirst { it.uri.toString() == resumeVideoUri } }
+    var pendingResumeUri by remember { mutableStateOf(if (resumeIndex >= 0) resumeVideoUri else null) }
+    var pendingResumeMs by remember { mutableLongStateOf(if (resumeIndex >= 0) resumePositionMs else 0L) }
+    LaunchedEffect(Unit) { onResumeConsumed() }
+
+    val pagerState = rememberPagerState(initialPage = maxOf(resumeIndex, 0), pageCount = { videos.size })
+
+    val latestVideos by rememberUpdatedState(videos)
+    val latestIsLooping by rememberUpdatedState(isLooping)
+    val latestOnSaveResume by rememberUpdatedState(onSaveResume)
+
+    // The page the pool was last prepared for, and the video the user paused by hand (if any).
+    var preparedPage by remember { mutableIntStateOf(pagerState.currentPage) }
+    var pausedUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Fast-fling protection: while the pager is moving more than a page away from what the pool is prepared
+    // for, pages draw only their cached thumbnail and the pool is left alone until the pager settles.
+    val isFastFling by remember {
+        derivedStateOf { pagerState.isScrollInProgress && abs(pagerState.currentPage - preparedPage) > 1 }
+    }
+
+    // Rebind trigger: changes after every prepareWindow, including those caused by optimistic delete/move.
+    val revision by pool.revision.collectAsState()
+
+    // Prepare the player window only once the pager has settled (or the list changed).
+    LaunchedEffect(pagerState, videos) {
+        snapshotFlow { pagerState.isScrollInProgress to pagerState.currentPage }
+            .collect { (scrolling, page) ->
+                if (scrolling) {
+                    // Stop the audio of the video being scrolled away from.
+                    if (page != preparedPage) pool.pauseAll()
+                    return@collect
+                }
+                val video = videos.getOrNull(page) ?: return@collect
+
+                var startMs = 0L
+                if (pendingResumeUri == video.uri.toString()) {
+                    val pos = pendingResumeMs
+                    if (pos > 0L && pos < video.durationMs - RESUME_END_MARGIN_MS) startMs = pos
+                    pendingResumeUri = null // the resume seek happens exactly once
+                    pendingResumeMs = 0L
+                }
+
+                pool.prepareWindow(videos, page, startMs)
+                if (pausedUri == video.uri) pool.pauseAll() else pausedUri = null // keep a manual pause across list changes
+
+                if (page != preparedPage) latestOnSaveResume(video.uri.toString(), 0L)
+                preparedPage = page
+            }
+    }
+
+    // Auto-advance when a video ends while looping is off.
+    DisposableEffect(pool, pagerState) {
+        pool.onVideoEnded = {
+            val next = pagerState.currentPage + 1
+            if (!latestIsLooping && next < latestVideos.size) {
+                scope.launch { pagerState.animateScrollToPage(next) }
+            }
+        }
+        onDispose { pool.onVideoEnded = null }
+    }
+
+    // Background / foreground.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        latestVideos.getOrNull(pagerState.currentPage)?.let { video ->
+            latestOnSaveResume(video.uri.toString(), pool.getPlayerForUri(video.uri)?.currentPosition ?: 0L)
+        }
+        pool.pauseAll()
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+        val video = latestVideos.getOrNull(pagerState.currentPage)
+        if (video != null && pausedUri != video.uri) pool.resumeCurrent()
+    }
+
+    BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
+        val widthPx = constraints.maxWidth
+        val heightPx = constraints.maxHeight
+
+        // Warm the thumbnail cache around the settled page.
+        LaunchedEffect(videos, widthPx, heightPx) {
+            snapshotFlow { pagerState.settledPage }.collectLatest { page ->
+                for (i in (page - PREFETCH_RADIUS)..(page + PREFETCH_RADIUS)) {
+                    val video = videos.getOrNull(i) ?: continue
+                    thumbnailLoader.enqueue(thumbnailRequest(context, video, widthPx, heightPx))
+                }
+            }
+        }
+
+        VerticalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize().background(Color.Black),
+            key = { index -> videos[index].id },
+            beyondViewportPageCount = 0,
+            flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                pagerSnapDistance = PagerSnapDistance.atMost(MAX_FLING_PAGES),
+            ),
+        ) { page ->
+            val video = videos[page]
+            // URI lookup + revision: the right player is found even before prepareWindow reruns after a delete.
+            val player = remember(revision, video.uri, isFastFling) {
+                if (isFastFling) null else pool.getPlayerForUri(video.uri)
+            }
+            VideoPlayerSurface(
+                video = video,
+                player = player,
+                isCurrent = page == pagerState.currentPage,
+                isUserPaused = pausedUri == video.uri,
+                isUiHidden = isUiHidden,
+                isSpeed2x = isSpeed2x,
+                thumbnailLoader = thumbnailLoader,
+                onUserPausedChange = { paused -> pausedUri = if (paused) video.uri else null },
+                onRestoreUi = onRestoreUi,
+                onSpeed2xChange = onSpeed2xChange,
+            )
+        }
+    }
+}
