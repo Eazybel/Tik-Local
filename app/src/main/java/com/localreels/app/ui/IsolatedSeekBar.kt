@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -44,6 +45,7 @@ private const val LIVE_SEEK_THROTTLE_MS = 80L
  *
  * Dragging seeks live (throttled) so the video scrubs under the finger; release makes the final exact seek.
  */
+@OptIn(ExperimentalMaterial3Api::class) // custom thumb/track slots on Slider
 @Composable
 fun IsolatedSeekBar(
     player: ExoPlayer?,
