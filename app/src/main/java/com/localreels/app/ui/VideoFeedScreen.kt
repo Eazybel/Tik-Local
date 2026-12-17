@@ -5,10 +5,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.PagerSnapDistance
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -29,6 +38,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,10 +71,35 @@ fun rememberExoPlayerPool(): ExoPlayerPool {
 fun VideoFeedScreen(
     viewModel: VideoFeedViewModel = viewModel(),
     exoPlayerPool: ExoPlayerPool = rememberExoPlayerPool(),
+    /** Day 5 plugs the folder-picker bottom sheet in here; until then a "Coming soon" snackbar shows. */
+    onOpenFolderPicker: (() -> Unit)? = null,
+    /** Day 5 plugs the trash bottom sheet in here; until then a "Coming soon" snackbar shows. */
+    onOpenTrash: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val thumbnailLoader = rememberThumbnailLoader()
     var resumeConsumed by remember { mutableStateOf(false) }
+
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val comingSoon: () -> Unit = {
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar("Coming soon")
+        }
+    }
+
+    // ViewModel messages -> snackbar. A newer message cancels this one; "Undo" restores the last delete.
+    LaunchedEffect(state.snackbarMessage?.id) {
+        val message = state.snackbarMessage ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = message.text,
+            actionLabel = if (message.canUndo) "Undo" else null,
+            duration = SnackbarDuration.Short,
+        )
+        if (result == SnackbarResult.ActionPerformed) viewModel.undoDelete()
+        viewModel.consumeSnackbar(message.id)
+    }
 
     val view = LocalView.current
     DisposableEffect(view) {
@@ -100,6 +135,55 @@ fun VideoFeedScreen(
                 },
                 onRestoreUi = viewModel::toggleHideUi,
                 onSaveResume = viewModel::saveResumePosition,
+                selectedFolder = state.selectedFolder,
+                overlay = { pagerState ->
+                    val video = state.videos.getOrNull(pagerState.currentPage)
+                    val revision by exoPlayerPool.revision.collectAsState()
+                    // Same URI lookup the pages use, so the seekbar always reads the player that is on screen.
+                    val player = remember(revision, video?.uri) {
+                        video?.let { exoPlayerPool.getPlayerForUri(it.uri) }
+                    }
+                    VideoOverlayControls(
+                        video = video,
+                        player = player,
+                        folders = state.folders,
+                        selectedFolder = state.selectedFolder,
+                        pinnedFolders = state.pinnedFolders,
+                        trashedCount = state.trashedVideos.size,
+                        isMuted = state.isMuted,
+                        isLooping = state.isLooping,
+                        isUiHidden = state.isUiHidden,
+                        onSelectFolder = viewModel::selectFolder,
+                        onToggleFavorite = viewModel::toggleFavorite,
+                        onOpenFolderPicker = onOpenFolderPicker ?: comingSoon,
+                        onDelete = viewModel::deleteVideo,
+                        onToggleMute = viewModel::toggleMute,
+                        onToggleLoop = viewModel::toggleLoop,
+                        onToggleHideUi = viewModel::toggleHideUi,
+                        onMoveToFolder = viewModel::moveVideo,
+                        onOpenTrash = onOpenTrash ?: comingSoon,
+                    )
+                },
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = OverlayMetrics.SeekBarHeight + OverlayMetrics.ChipRowHeight + 4.dp,
+                ),
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                shape = RoundedCornerShape(14.dp),
+                containerColor = Color(0xFF2A2A2D),
+                contentColor = Color.White,
+                actionColor = Color(0xFFFF2D55),
             )
         }
     }
@@ -119,6 +203,8 @@ private fun FeedPager(
     onSpeed2xChange: (Boolean) -> Unit,
     onRestoreUi: () -> Unit,
     onSaveResume: (videoUri: String, positionMs: Long) -> Unit,
+    selectedFolder: String?,
+    overlay: @Composable (PagerState) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -130,6 +216,15 @@ private fun FeedPager(
     LaunchedEffect(Unit) { onResumeConsumed() }
 
     val pagerState = rememberPagerState(initialPage = maxOf(resumeIndex, 0), pageCount = { videos.size })
+
+    // Switching folder starts at the top of the new list.
+    var shownFolder by remember { mutableStateOf(selectedFolder) }
+    LaunchedEffect(selectedFolder) {
+        if (selectedFolder != shownFolder) {
+            shownFolder = selectedFolder
+            pagerState.scrollToPage(0)
+        }
+    }
 
     val latestVideos by rememberUpdatedState(videos)
     val latestIsLooping by rememberUpdatedState(isLooping)
@@ -240,5 +335,7 @@ private fun FeedPager(
                 onSpeed2xChange = onSpeed2xChange,
             )
         }
+
+        overlay(pagerState)
     }
 }

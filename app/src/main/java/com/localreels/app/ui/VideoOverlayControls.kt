@@ -1,0 +1,663 @@
+@file:Suppress("DEPRECATION") // non-AutoMirrored volume / folder-move icons; same glyphs, no RTL flip needed
+
+package com.localreels.app.ui
+
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.RepeatOne
+import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.SkipNext
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.exoplayer.ExoPlayer
+import com.localreels.app.model.FolderItem
+import com.localreels.app.model.LocalVideo
+
+/** Fixed heights the overlay and the snackbar slot are laid out against. */
+object OverlayMetrics {
+    val ChipRowHeight = 40.dp
+    val SeekBarHeight = 68.dp
+    /** Gap reserved between the action rail and the chip row, where the snackbar appears. */
+    val SnackbarSlot = 52.dp
+}
+
+private val ButtonSize = 44.dp
+private val Accent = Color(0xFFFF2D55)
+private val ControlBg = Color.Black.copy(alpha = 0.42f)
+private val ControlBorder = Color.White.copy(alpha = 0.14f)
+private val MenuBg = Color(0xFF1C1C1E)
+
+/**
+ * Edge-to-edge controls over the feed. Everything except the snackbar fades as one group with a render-thread
+ * `graphicsLayer` alpha, so Hide-UI never triggers layout. While hidden the controls are disabled (not just
+ * invisible), so taps fall through to the video, which restores the UI.
+ */
+@Composable
+fun VideoOverlayControls(
+    video: LocalVideo?,
+    player: ExoPlayer?,
+    folders: List<FolderItem>,
+    selectedFolder: String?,
+    pinnedFolders: List<String>,
+    trashedCount: Int,
+    isMuted: Boolean,
+    isLooping: Boolean,
+    isUiHidden: Boolean,
+    onSelectFolder: (String?) -> Unit,
+    onToggleFavorite: (LocalVideo) -> Unit,
+    onOpenFolderPicker: () -> Unit,
+    onDelete: (LocalVideo) -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleLoop: () -> Unit,
+    onToggleHideUi: () -> Unit,
+    onMoveToFolder: (LocalVideo, String) -> Unit,
+    onOpenTrash: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val uiAlpha = animateFloatAsState(if (isUiHidden) 0f else 1f, tween(220), label = "uiAlpha")
+    val restoreAlpha = animateFloatAsState(if (isUiHidden) 1f else 0f, tween(220), label = "restoreAlpha")
+    val interactive = !isUiHidden
+    val haptics = LocalHapticFeedback.current
+
+    Box(modifier.fillMaxSize()) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = uiAlpha.value
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }
+        ) {
+            Scrims()
+            TopBar(
+                video = video,
+                folders = folders,
+                selectedFolder = selectedFolder,
+                trashedCount = trashedCount,
+                enabled = interactive,
+                onSelectFolder = onSelectFolder,
+                onOpenTrash = onOpenTrash,
+            )
+            BottomStack(
+                video = video,
+                player = player,
+                pinnedFolders = pinnedFolders,
+                isMuted = isMuted,
+                isLooping = isLooping,
+                enabled = interactive,
+                onToggleFavorite = onToggleFavorite,
+                onOpenFolderPicker = onOpenFolderPicker,
+                onDelete = onDelete,
+                onToggleMute = onToggleMute,
+                onToggleLoop = onToggleLoop,
+                onToggleHideUi = onToggleHideUi,
+                onMoveToFolder = onMoveToFolder,
+            )
+        }
+
+        // Tiny, low-opacity restore button; the whole video surface also restores the UI on tap.
+        Box(
+            Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 14.dp, bottom = 14.dp)
+                .graphicsLayer { alpha = restoreAlpha.value * 0.45f }
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(ControlBg)
+                .clickable(enabled = isUiHidden, role = Role.Button) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleHideUi()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Outlined.Visibility, contentDescription = "Show controls", tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- scrims
+
+@Composable
+private fun BoxScope.Scrims() {
+    val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 150.dp
+    val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 280.dp
+    Box(
+        Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .height(top)
+            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent)))
+    )
+    Box(
+        Modifier
+            .align(Alignment.BottomCenter)
+            .fillMaxWidth()
+            .height(bottom)
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f))))
+    )
+}
+
+// ---------------------------------------------------------------------------------------------- top bar
+
+@Composable
+private fun BoxScope.TopBar(
+    video: LocalVideo?,
+    folders: List<FolderItem>,
+    selectedFolder: String?,
+    trashedCount: Int,
+    enabled: Boolean,
+    onSelectFolder: (String?) -> Unit,
+    onOpenTrash: () -> Unit,
+) {
+    Column(
+        Modifier
+            .align(Alignment.TopStart)
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            FolderFilterPill(
+                folders = folders,
+                selectedFolder = selectedFolder,
+                enabled = enabled,
+                onSelect = onSelectFolder,
+            )
+            Spacer(Modifier.weight(1f))
+            OverlayIconButton(
+                icon = Icons.Outlined.RestoreFromTrash,
+                contentDescription = "Trash bin",
+                onClick = onOpenTrash,
+                enabled = enabled,
+                badgeCount = trashedCount,
+            )
+        }
+        if (video != null) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = cleanTitle(video.displayName),
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .padding(start = 4.dp),
+                )
+                Spacer(Modifier.size(8.dp))
+                GlassPill(Modifier.height(24.dp)) {
+                    Text(
+                        text = formatDuration(video.durationMs),
+                        style = TextStyle(
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderFilterPill(
+    folders: List<FolderItem>,
+    selectedFolder: String?,
+    enabled: Boolean,
+    onSelect: (String?) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val label = if (selectedFolder == null) {
+        "All Videos"
+    } else {
+        folders.firstOrNull { it.relativePath == selectedFolder }
+            ?.let { "${it.bucketName} (${it.videoCount})" }
+            ?: folderLabel(selectedFolder)
+    }
+
+    Box {
+        GlassPill(
+            modifier = Modifier.height(36.dp),
+            onClick = { expanded = true },
+            enabled = enabled,
+        ) {
+            Text(
+                text = label,
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .widthIn(max = 180.dp)
+                    .padding(start = 14.dp),
+            )
+            Icon(
+                imageVector = Icons.Filled.ArrowDropDown,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier
+                    .padding(end = 6.dp)
+                    .size(22.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.heightIn(max = 420.dp),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = MenuBg,
+            border = BorderStroke(0.5.dp, ControlBorder),
+        ) {
+            FolderMenuItem(
+                name = "All Videos",
+                count = folders.sumOf { it.videoCount },
+                selected = selectedFolder == null,
+            ) {
+                expanded = false
+                onSelect(null)
+            }
+            folders.forEach { folder ->
+                FolderMenuItem(
+                    name = folder.bucketName,
+                    count = folder.videoCount,
+                    selected = folder.relativePath == selectedFolder,
+                ) {
+                    expanded = false
+                    onSelect(folder.relativePath)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FolderMenuItem(name: String, count: Int, selected: Boolean, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = {
+            Row(Modifier.widthIn(min = 160.dp, max = 260.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = name,
+                    color = if (selected) Accent else Color.White,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.size(16.dp))
+                Text(text = "$count", color = Color.White.copy(alpha = 0.55f), fontSize = 13.sp)
+            }
+        },
+        onClick = onClick,
+    )
+}
+
+// ---------------------------------------------------------------------------------------------- bottom
+
+@Composable
+private fun BoxScope.BottomStack(
+    video: LocalVideo?,
+    player: ExoPlayer?,
+    pinnedFolders: List<String>,
+    isMuted: Boolean,
+    isLooping: Boolean,
+    enabled: Boolean,
+    onToggleFavorite: (LocalVideo) -> Unit,
+    onOpenFolderPicker: () -> Unit,
+    onDelete: (LocalVideo) -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleLoop: () -> Unit,
+    onToggleHideUi: () -> Unit,
+    onMoveToFolder: (LocalVideo, String) -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        // Action rail: lower thumb zone, right edge.
+        Row(Modifier.fillMaxWidth().padding(end = 12.dp), horizontalArrangement = Arrangement.End) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                FavoriteButton(
+                    videoId = video?.id ?: -1L,
+                    isFavorite = video?.isFavorite == true,
+                    enabled = enabled && video != null,
+                    onClick = { video?.let(onToggleFavorite) },
+                )
+                OverlayIconButton(
+                    icon = Icons.Outlined.DriveFileMove,
+                    contentDescription = "Move to folder",
+                    onClick = onOpenFolderPicker,
+                    enabled = enabled,
+                )
+                OverlayIconButton(
+                    icon = Icons.Outlined.Delete,
+                    contentDescription = "Delete",
+                    onClick = { video?.let(onDelete) },
+                    enabled = enabled && video != null,
+                    haptic = HapticFeedbackType.LongPress,
+                )
+                OverlayIconButton(
+                    icon = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                    contentDescription = if (isMuted) "Unmute" else "Mute",
+                    onClick = onToggleMute,
+                    enabled = enabled,
+                )
+                OverlayIconButton(
+                    icon = if (isLooping) Icons.Outlined.RepeatOne else Icons.Outlined.SkipNext,
+                    contentDescription = if (isLooping) "Loop current video" else "Auto-advance to next video",
+                    tint = if (isLooping) Accent else Color.White,
+                    onClick = onToggleLoop,
+                    enabled = enabled,
+                )
+                OverlayIconButton(
+                    icon = Icons.Outlined.VisibilityOff,
+                    contentDescription = "Hide controls",
+                    onClick = onToggleHideUi,
+                    enabled = enabled,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(OverlayMetrics.SnackbarSlot))
+
+        QuickSortRow(
+            pinnedFolders = pinnedFolders,
+            currentFolder = video?.relativePath,
+            enabled = enabled && video != null,
+            onClick = { path ->
+                if (video != null) {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onMoveToFolder(video, path)
+                }
+            },
+        )
+
+        IsolatedSeekBar(
+            player = player,
+            videoId = video?.id ?: -1L,
+            fallbackDurationMs = video?.durationMs ?: 0L,
+            active = enabled,
+        )
+    }
+}
+
+@Composable
+private fun QuickSortRow(
+    pinnedFolders: List<String>,
+    currentFolder: String?,
+    enabled: Boolean,
+    onClick: (String) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(OverlayMetrics.ChipRowHeight)
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (pinnedFolders.isEmpty()) {
+            Text(
+                text = "Folders you move videos to appear here",
+                color = Color.White.copy(alpha = 0.5f),
+                fontSize = 12.sp,
+            )
+        }
+        pinnedFolders.take(3).forEach { path ->
+            // A chip for the folder the video is already in stays visible (stable layout) but is inert.
+            val isHere = path == currentFolder
+            GlassPill(
+                modifier = Modifier
+                    .height(34.dp)
+                    .graphicsLayer { alpha = if (isHere) 0.45f else 1f },
+                onClick = { onClick(path) },
+                enabled = enabled && !isHere,
+            ) {
+                Text(
+                    text = "\uD83D\uDCC1 ${folderLabel(path)}",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .widthIn(max = 120.dp)
+                        .padding(horizontal = 12.dp),
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------- building blocks
+
+@Composable
+private fun FavoriteButton(videoId: Long, isFavorite: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val pop = remember { Animatable(1f) }
+    var last by remember { mutableStateOf(videoId to isFavorite) }
+    LaunchedEffect(videoId, isFavorite) {
+        // Pop only when this same video just became a favorite, not when paging to one that already is.
+        val becameFavorite = last.first == videoId && !last.second && isFavorite
+        last = videoId to isFavorite
+        if (becameFavorite) {
+            pop.animateTo(1.35f, tween(90))
+            pop.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
+        }
+    }
+    val tint by animateColorAsState(if (isFavorite) Accent else Color.White, tween(160), label = "heartTint")
+    OverlayIconButton(
+        icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+        contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
+        onClick = onClick,
+        enabled = enabled,
+        tint = tint,
+        iconScale = { pop.value },
+    )
+}
+
+/** Translucent dark circle with a hairline border, a press-scale animation and a haptic tick. */
+@Composable
+private fun OverlayIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    enabled: Boolean = true,
+    haptic: HapticFeedbackType = HapticFeedbackType.TextHandleMove,
+    badgeCount: Int = 0,
+    iconScale: () -> Float = { 1f },
+) {
+    val haptics = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.86f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "buttonPress",
+    )
+
+    Box(
+        modifier
+            .size(ButtonSize)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+    ) {
+        Box(
+            Modifier
+                .matchParentSize()
+                .clip(CircleShape)
+                .background(ControlBg)
+                .border(0.5.dp, ControlBorder, CircleShape)
+                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
+                    haptics.performHapticFeedback(haptic)
+                    onClick()
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier
+                    .size(24.dp)
+                    .graphicsLayer {
+                        val s = iconScale()
+                        scaleX = s
+                        scaleY = s
+                    },
+            )
+        }
+        if (badgeCount > 0) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 4.dp, y = (-4).dp)
+                    .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+                    .background(Accent, CircleShape)
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (badgeCount > 99) "99+" else "$badgeCount",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+        }
+    }
+}
+
+/** Dark translucent pill. Clickable when [onClick] is given, with the same press-scale and haptic as the buttons. */
+@Composable
+private fun GlassPill(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    haptic: HapticFeedbackType = HapticFeedbackType.TextHandleMove,
+    content: @Composable RowScope.() -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.94f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium),
+        label = "pillPress",
+    )
+    val shape = RoundedCornerShape(50)
+    val clickable = if (onClick != null) {
+        Modifier.clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button) {
+            haptics.performHapticFeedback(haptic)
+            onClick()
+        }
+    } else {
+        Modifier
+    }
+    Row(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(ControlBg)
+            .border(0.5.dp, ControlBorder, shape)
+            .then(clickable),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content,
+    )
+}
+
+private fun cleanTitle(name: String): String {
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0 && name.length - dot <= 5) name.substring(0, dot) else name
+}
+
+private fun folderLabel(relativePath: String): String = relativePath.trimEnd('/').substringAfterLast('/')

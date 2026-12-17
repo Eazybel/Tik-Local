@@ -229,7 +229,8 @@ fun VideoPlayerSurface(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 12.dp),
+                // Sits under the overlay's top bar, or near the top edge when the UI is hidden.
+                .padding(top = if (isUiHidden) 12.dp else 108.dp),
             enter = fadeIn(tween(120)),
             exit = fadeOut(tween(120)),
         ) {
