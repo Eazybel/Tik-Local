@@ -71,23 +71,15 @@ fun rememberExoPlayerPool(): ExoPlayerPool {
 fun VideoFeedScreen(
     viewModel: VideoFeedViewModel = viewModel(),
     exoPlayerPool: ExoPlayerPool = rememberExoPlayerPool(),
-    /** Day 5 plugs the folder-picker bottom sheet in here; until then a "Coming soon" snackbar shows. */
-    onOpenFolderPicker: (() -> Unit)? = null,
-    /** Day 5 plugs the trash bottom sheet in here; until then a "Coming soon" snackbar shows. */
-    onOpenTrash: (() -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val thumbnailLoader = rememberThumbnailLoader()
     var resumeConsumed by remember { mutableStateOf(false) }
 
-    val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    val comingSoon: () -> Unit = {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar("Coming soon")
-        }
-    }
+    // The video the folder picker is open for, captured at tap time so a later page change can't retarget it.
+    var pickerVideo by remember { mutableStateOf<LocalVideo?>(null) }
+    var showTrash by remember { mutableStateOf(false) }
 
     // ViewModel messages -> snackbar. A newer message cancels this one; "Undo" restores the last delete.
     LaunchedEffect(state.snackbarMessage?.id) {
@@ -155,15 +147,33 @@ fun VideoFeedScreen(
                         isUiHidden = state.isUiHidden,
                         onSelectFolder = viewModel::selectFolder,
                         onToggleFavorite = viewModel::toggleFavorite,
-                        onOpenFolderPicker = onOpenFolderPicker ?: comingSoon,
+                        onOpenFolderPicker = { pickerVideo = video },
                         onDelete = viewModel::deleteVideo,
                         onToggleMute = viewModel::toggleMute,
                         onToggleLoop = viewModel::toggleLoop,
                         onToggleHideUi = viewModel::toggleHideUi,
                         onMoveToFolder = viewModel::moveVideo,
-                        onOpenTrash = onOpenTrash ?: comingSoon,
+                        onOpenTrash = { showTrash = true },
                     )
                 },
+            )
+        }
+
+        pickerVideo?.let { target ->
+            FolderPickerSheet(
+                video = target,
+                folders = state.folders,
+                onMove = viewModel::moveVideo,
+                onDismiss = { pickerVideo = null },
+            )
+        }
+        if (showTrash) {
+            TrashBinSheet(
+                trashedVideos = state.trashedVideos,
+                thumbnailLoader = thumbnailLoader,
+                onRestore = viewModel::restoreFromTrash,
+                onEmptyTrash = viewModel::purgeTrash,
+                onDismiss = { showTrash = false },
             )
         }
 
