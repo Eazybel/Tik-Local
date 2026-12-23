@@ -23,3 +23,12 @@ data class FolderItem(
     val relativePath: String,
     val videoCount: Int,
 )
+
+/** How the feed advances: newest-first, loop the current video, or a shuffled order. */
+enum class PlaybackMode {
+    ORDER,
+    REPEAT_ONE,
+    SHUFFLE;
+
+    fun next(): PlaybackMode = entries[(ordinal + 1) % entries.size]
+}

@@ -128,6 +128,8 @@ fun VideoFeedScreen(
                 onRestoreUi = viewModel::toggleHideUi,
                 onSaveResume = viewModel::saveResumePosition,
                 selectedFolder = state.selectedFolder,
+                scrollRequest = state.scrollRequest,
+                onScrollRequestConsumed = viewModel::consumeScrollRequest,
                 overlay = { pagerState ->
                     val video = state.videos.getOrNull(pagerState.currentPage)
                     val revision by exoPlayerPool.revision.collectAsState()
@@ -143,14 +145,14 @@ fun VideoFeedScreen(
                         pinnedFolders = state.pinnedFolders,
                         trashedCount = state.trashedVideos.size,
                         isMuted = state.isMuted,
-                        isLooping = state.isLooping,
+                        playbackMode = state.playbackMode,
                         isUiHidden = state.isUiHidden,
                         onSelectFolder = viewModel::selectFolder,
                         onToggleFavorite = viewModel::toggleFavorite,
                         onOpenFolderPicker = { pickerVideo = video },
                         onDelete = viewModel::deleteVideo,
                         onToggleMute = viewModel::toggleMute,
-                        onToggleLoop = viewModel::toggleLoop,
+                        onCyclePlaybackMode = { viewModel.cyclePlaybackMode(video?.uri?.toString()) },
                         onToggleHideUi = viewModel::toggleHideUi,
                         onMoveToFolder = viewModel::moveVideo,
                         onOpenTrash = { showTrash = true },
@@ -214,6 +216,8 @@ private fun FeedPager(
     onRestoreUi: () -> Unit,
     onSaveResume: (videoUri: String, positionMs: Long) -> Unit,
     selectedFolder: String?,
+    scrollRequest: ScrollRequest?,
+    onScrollRequestConsumed: (Long) -> Unit,
     overlay: @Composable (PagerState) -> Unit,
 ) {
     val context = LocalContext.current
@@ -237,6 +241,14 @@ private fun FeedPager(
     }
 
     val latestVideos by rememberUpdatedState(videos)
+
+    // Shuffle on/off reorders the feed: land on the video that is playing so it never restarts.
+    LaunchedEffect(scrollRequest?.id) {
+        val request = scrollRequest ?: return@LaunchedEffect
+        val index = latestVideos.indexOfFirst { it.uri.toString() == request.uri }
+        if (index >= 0 && index != pagerState.currentPage) pagerState.scrollToPage(index)
+        onScrollRequestConsumed(request.id)
+    }
     val latestIsLooping by rememberUpdatedState(isLooping)
     val latestOnSaveResume by rememberUpdatedState(onSaveResume)
 
@@ -292,13 +304,14 @@ private fun FeedPager(
     }
 
     // Background / foreground.
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+    // ON_PAUSE (not just ON_STOP) so calls, split-screen and system dialogs also silence playback.
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
         latestVideos.getOrNull(pagerState.currentPage)?.let { video ->
             latestOnSaveResume(video.uri.toString(), pool.getPlayerForUri(video.uri)?.currentPosition ?: 0L)
         }
         pool.pauseAll()
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_START) {
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
         val video = latestVideos.getOrNull(pagerState.currentPage)
         if (video != null && pausedUri != video.uri) pool.resumeCurrent()
     }

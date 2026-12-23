@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.localreels.app.model.PlaybackMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -26,7 +27,8 @@ class PreferencesManager(context: Context) {
         val LAST_VIDEO_URI = stringPreferencesKey("last_video_uri")
         val LAST_POSITION_MS = longPreferencesKey("last_position_ms")
         val IS_MUTED = booleanPreferencesKey("is_muted")
-        val IS_LOOPING = booleanPreferencesKey("is_looping")
+        val IS_LOOPING = booleanPreferencesKey("is_looping") // legacy, only read to migrate to PLAYBACK_MODE
+        val PLAYBACK_MODE = stringPreferencesKey("playback_mode")
         val PINNED_FOLDERS = stringPreferencesKey("pinned_folders") // ordered, '\n'-separated
         val FAVORITE_URIS = stringSetPreferencesKey("favorite_uris")
         val TRASHED_URIS = stringSetPreferencesKey("trashed_uris")
@@ -68,10 +70,14 @@ class PreferencesManager(context: Context) {
         store.edit { it[Keys.IS_MUTED] = muted }
     }
 
-    val isLooping: Flow<Boolean> = data.map { it[Keys.IS_LOOPING] ?: true }.distinctUntilChanged()
+    /** Defaults to REPEAT_ONE; installs that only have the old loop flag migrate from it. */
+    val playbackMode: Flow<PlaybackMode> = data.map { prefs ->
+        prefs[Keys.PLAYBACK_MODE]?.let { name -> PlaybackMode.entries.firstOrNull { it.name == name } }
+            ?: if (prefs[Keys.IS_LOOPING] == false) PlaybackMode.ORDER else PlaybackMode.REPEAT_ONE
+    }.distinctUntilChanged()
 
-    suspend fun setLooping(looping: Boolean) {
-        store.edit { it[Keys.IS_LOOPING] = looping }
+    suspend fun setPlaybackMode(mode: PlaybackMode) {
+        store.edit { it[Keys.PLAYBACK_MODE] = mode.name }
     }
 
     // ---- Pinned destination folders (max 3, order preserved) ----

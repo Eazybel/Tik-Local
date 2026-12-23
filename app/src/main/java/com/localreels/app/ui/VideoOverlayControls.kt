@@ -1,4 +1,3 @@
-@file:Suppress("DEPRECATION") // non-AutoMirrored volume / folder-move icons; same glyphs, no RTL flip needed
 
 package com.localreels.app.ui
 
@@ -41,18 +40,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.outlined.Delete
-import androidx.compose.material.icons.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.RestoreFromTrash
+import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material.icons.outlined.VolumeOff
-import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -83,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.ExoPlayer
 import com.localreels.app.model.FolderItem
 import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.PlaybackMode
 
 /** Fixed heights the overlay and the snackbar slot are laid out against. */
 object OverlayMetrics {
@@ -94,6 +95,7 @@ object OverlayMetrics {
 
 private val ButtonSize = 44.dp
 private val Accent = Color(0xFFFF2D55)
+private val ShuffleTint = Color(0xFF32D6C8)
 private val ControlBg = Color.Black.copy(alpha = 0.42f)
 private val ControlBorder = Color.White.copy(alpha = 0.14f)
 private val MenuBg = Color(0xFF1C1C1E)
@@ -112,14 +114,14 @@ fun VideoOverlayControls(
     pinnedFolders: List<String>,
     trashedCount: Int,
     isMuted: Boolean,
-    isLooping: Boolean,
+    playbackMode: PlaybackMode,
     isUiHidden: Boolean,
     onSelectFolder: (String?) -> Unit,
     onToggleFavorite: (LocalVideo) -> Unit,
     onOpenFolderPicker: () -> Unit,
     onDelete: (LocalVideo) -> Unit,
     onToggleMute: () -> Unit,
-    onToggleLoop: () -> Unit,
+    onCyclePlaybackMode: () -> Unit,
     onToggleHideUi: () -> Unit,
     onMoveToFolder: (LocalVideo, String) -> Unit,
     onOpenTrash: () -> Unit,
@@ -154,13 +156,13 @@ fun VideoOverlayControls(
                 player = player,
                 pinnedFolders = pinnedFolders,
                 isMuted = isMuted,
-                isLooping = isLooping,
+                playbackMode = playbackMode,
                 enabled = interactive,
                 onToggleFavorite = onToggleFavorite,
                 onOpenFolderPicker = onOpenFolderPicker,
                 onDelete = onDelete,
                 onToggleMute = onToggleMute,
-                onToggleLoop = onToggleLoop,
+                onCyclePlaybackMode = onCyclePlaybackMode,
                 onToggleHideUi = onToggleHideUi,
                 onMoveToFolder = onMoveToFolder,
             )
@@ -381,13 +383,13 @@ private fun BoxScope.BottomStack(
     player: ExoPlayer?,
     pinnedFolders: List<String>,
     isMuted: Boolean,
-    isLooping: Boolean,
+    playbackMode: PlaybackMode,
     enabled: Boolean,
     onToggleFavorite: (LocalVideo) -> Unit,
     onOpenFolderPicker: () -> Unit,
     onDelete: (LocalVideo) -> Unit,
     onToggleMute: () -> Unit,
-    onToggleLoop: () -> Unit,
+    onCyclePlaybackMode: () -> Unit,
     onToggleHideUi: () -> Unit,
     onMoveToFolder: (LocalVideo, String) -> Unit,
 ) {
@@ -406,7 +408,7 @@ private fun BoxScope.BottomStack(
                     onClick = { video?.let(onToggleFavorite) },
                 )
                 OverlayIconButton(
-                    icon = Icons.Outlined.DriveFileMove,
+                    icon = Icons.AutoMirrored.Outlined.DriveFileMove,
                     contentDescription = "Move to folder",
                     onClick = onOpenFolderPicker,
                     enabled = enabled,
@@ -419,16 +421,28 @@ private fun BoxScope.BottomStack(
                     haptic = HapticFeedbackType.LongPress,
                 )
                 OverlayIconButton(
-                    icon = if (isMuted) Icons.Outlined.VolumeOff else Icons.Outlined.VolumeUp,
+                    icon = if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
                     contentDescription = if (isMuted) "Unmute" else "Mute",
                     onClick = onToggleMute,
                     enabled = enabled,
                 )
                 OverlayIconButton(
-                    icon = if (isLooping) Icons.Outlined.RepeatOne else Icons.Outlined.SkipNext,
-                    contentDescription = if (isLooping) "Loop current video" else "Auto-advance to next video",
-                    tint = if (isLooping) Accent else Color.White,
-                    onClick = onToggleLoop,
+                    icon = when (playbackMode) {
+                        PlaybackMode.ORDER -> Icons.Outlined.SkipNext
+                        PlaybackMode.REPEAT_ONE -> Icons.Outlined.RepeatOne
+                        PlaybackMode.SHUFFLE -> Icons.Outlined.Shuffle
+                    },
+                    contentDescription = when (playbackMode) {
+                        PlaybackMode.ORDER -> "Play in order. Tap for repeat one"
+                        PlaybackMode.REPEAT_ONE -> "Repeat current video. Tap for shuffle"
+                        PlaybackMode.SHUFFLE -> "Shuffle. Tap for play in order"
+                    },
+                    tint = when (playbackMode) {
+                        PlaybackMode.ORDER -> Color.White
+                        PlaybackMode.REPEAT_ONE -> Accent
+                        PlaybackMode.SHUFFLE -> ShuffleTint
+                    },
+                    onClick = onCyclePlaybackMode,
                     enabled = enabled,
                 )
                 OverlayIconButton(

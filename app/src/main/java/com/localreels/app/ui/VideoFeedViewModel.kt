@@ -11,6 +11,7 @@ import com.localreels.app.data.StorageAccessException
 import com.localreels.app.data.VideoRepository
 import com.localreels.app.model.FolderItem
 import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.PlaybackMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,6 +27,10 @@ import kotlin.coroutines.cancellation.CancellationException
 @Immutable
 data class SnackbarMessage(val id: Long, val text: String, val canUndo: Boolean = false)
 
+/** Asks the pager to land on [uri] after the feed order changed (shuffle on/off). */
+@Immutable
+data class ScrollRequest(val id: Long, val uri: String)
+
 @Immutable
 data class FeedUiState(
     /** What the pager shows: the selected folder, minus trashed and just-moved videos, newest first. */
@@ -37,15 +42,19 @@ data class FeedUiState(
     /** Most recent move destinations, newest first, at most 3. */
     val pinnedFolders: List<String> = emptyList(),
     val isMuted: Boolean = false,
-    val isLooping: Boolean = true,
+    val playbackMode: PlaybackMode = PlaybackMode.REPEAT_ONE,
     val isUiHidden: Boolean = false,
     val isSpeed2x: Boolean = false,
     val snackbarMessage: SnackbarMessage? = null,
     val isLoading: Boolean = true,
+    val scrollRequest: ScrollRequest? = null,
     /** Where playback stopped last session; read once at startup. */
     val resumeVideoUri: String? = null,
     val resumePositionMs: Long = 0L,
-)
+) {
+    /** Only REPEAT_ONE loops; ORDER and SHUFFLE auto-advance when a video ends. */
+    val isLooping: Boolean get() = playbackMode == PlaybackMode.REPEAT_ONE
+}
 
 /**
  * Optimistic by design: every action updates in-memory state first, so the UI reacts on the next frame, and the
@@ -77,6 +86,11 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
     private val deleteHistory = ArrayDeque<LocalVideo>()
 
     private var snackbarCounter = 0L
+
+    // SHUFFLE: position of each video in the shuffled feed. Kept so reloads, deletes and moves don't reshuffle.
+    private var shuffleRank: Map<String, Int> = emptyMap()
+    private var needsShuffle = false
+    private var shuffleAnchor: String? = null
 
     // Ordered write-behind queue. It outlives viewModelScope so pending writes are drained after onCleared.
     private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -176,10 +190,28 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         enqueue { prefs.setMuted(muted) }
     }
 
-    fun toggleLoop() {
-        val looping = !_uiState.value.isLooping
-        _uiState.update { it.copy(isLooping = looping) }
-        enqueue { prefs.setLooping(looping) }
+    /**
+     * ORDER -> REPEAT_ONE -> SHUFFLE -> ORDER. [currentVideoUri] is the video on screen: shuffling keeps it at
+     * index 0 and going back to ORDER keeps it playing, so playback is never interrupted.
+     */
+    fun cyclePlaybackMode(currentVideoUri: String?) {
+        val old = _uiState.value.playbackMode
+        val mode = old.next()
+        _uiState.update { it.copy(playbackMode = mode) }
+        enqueue { prefs.setPlaybackMode(mode) }
+        showSnackbar(
+            when (mode) {
+                PlaybackMode.ORDER -> "Play in order"
+                PlaybackMode.REPEAT_ONE -> "Repeat current video"
+                PlaybackMode.SHUFFLE -> "Shuffle"
+            },
+        )
+        if (mode == PlaybackMode.SHUFFLE) {
+            needsShuffle = true
+            shuffleAnchor = currentVideoUri
+        }
+        val reordered = mode == PlaybackMode.SHUFFLE || old == PlaybackMode.SHUFFLE
+        publishVideos(scrollTo = if (reordered) currentVideoUri else null)
     }
 
     fun toggleHideUi() {
@@ -195,6 +227,8 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectFolder(relativePath: String?) {
         if (relativePath == _uiState.value.selectedFolder) return
         movedOut.clear()
+        needsShuffle = true // a new folder gets its own shuffle
+        shuffleAnchor = null
         _uiState.update { it.copy(selectedFolder = relativePath) }
         publishVideos()
         enqueue { prefs.setSelectedFolder(relativePath) }
@@ -227,6 +261,10 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         persistScope.launch { prefs.saveLastPlayback(videoUri, positionMs) }
     }
 
+    fun consumeScrollRequest(id: Long) {
+        _uiState.update { if (it.scrollRequest?.id == id) it.copy(scrollRequest = null) else it }
+    }
+
     fun consumeSnackbar(id: Long) {
         _uiState.update { if (it.snackbarMessage?.id == id) it.copy(snackbarMessage = null) else it }
     }
@@ -256,7 +294,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         val selectedFolder = prefs.selectedFolder.first()
         val pinned = prefs.pinnedFolders.first()
         val muted = prefs.isMuted.first()
-        val looping = prefs.isLooping.first()
+        val mode = prefs.playbackMode.first()
         val resumeUri = prefs.lastVideoUri.first()
         val resumePosition = prefs.lastPositionMs.first()
         _uiState.update {
@@ -264,11 +302,13 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
                 selectedFolder = selectedFolder,
                 pinnedFolders = pinned,
                 isMuted = muted,
-                isLooping = looping,
+                playbackMode = mode,
                 resumeVideoUri = resumeUri,
                 resumePositionMs = resumePosition,
             )
         }
+        needsShuffle = true
+        shuffleAnchor = resumeUri // keep the resumed video first
         reloadVideos()
     }
 
@@ -307,7 +347,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** Rebuilds the list-derived parts of the UI state from the in-memory mirrors. */
-    private fun publishVideos() {
+    private fun publishVideos(scrollTo: String? = null) {
         val selected = _uiState.value.selectedFolder
         val library = ArrayList<LocalVideo>(allVideos.size)
         val trashed = ArrayList<LocalVideo>()
@@ -328,13 +368,32 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
+        if (_uiState.value.playbackMode == PlaybackMode.SHUFFLE) {
+            if (needsShuffle && feed.isNotEmpty()) {
+                val anchor = shuffleAnchor
+                val keys = feed.map { it.uri.toString() }.toMutableList()
+                keys.shuffle()
+                if (anchor != null && keys.remove(anchor)) keys.add(0, anchor)
+                shuffleRank = keys.withIndex().associate { (i, k) -> k to i }
+                needsShuffle = false
+            }
+            // Videos that appeared after the shuffle (sort is stable) keep newest-first order at the end.
+            feed.sortBy { shuffleRank[it.uri.toString()] ?: Int.MAX_VALUE }
+        }
+
         val folders = library
             .groupBy { it.relativePath }
             .map { (path, items) -> FolderItem(items.first().folderName, path, items.size) }
             .sortedBy { it.bucketName.lowercase() }
 
         _uiState.update {
-            it.copy(videos = feed, trashedVideos = trashed, folders = folders, isLoading = false)
+            it.copy(
+                videos = feed,
+                trashedVideos = trashed,
+                folders = folders,
+                isLoading = false,
+                scrollRequest = if (scrollTo != null) ScrollRequest(++snackbarCounter, scrollTo) else it.scrollRequest,
+            )
         }
     }
 
