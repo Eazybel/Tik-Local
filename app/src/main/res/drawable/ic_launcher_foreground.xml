@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Rounded play glyph with a cyan / magenta split. Everything sits inside the 66dp adaptive safe zone. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="-3.5"
+        android:translateY="-3.5">
+        <path
+            android:fillColor="#25F4EE"
+            android:pathData="M45,35L45,73L77,54Z"
+            android:strokeColor="#25F4EE"
+            android:strokeLineJoin="round"
+            android:strokeWidth="5" />
+    </group>
+    <group
+        android:translateX="3.5"
+        android:translateY="3.5">
+        <path
+            android:fillColor="#FE2C55"
+            android:pathData="M45,35L45,73L77,54Z"
+            android:strokeColor="#FE2C55"
+            android:strokeLineJoin="round"
+            android:strokeWidth="5" />
+    </group>
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45,35L45,73L77,54Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5" />
+</vector>

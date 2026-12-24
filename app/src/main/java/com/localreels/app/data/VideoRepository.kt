@@ -49,6 +49,9 @@ class VideoRepository(
         pathColumn,
         MediaStore.Video.Media.DURATION,
         MediaStore.Video.Media.DATE_ADDED,
+        MediaStore.Video.Media.SIZE,
+        MediaStore.Video.Media.WIDTH,
+        MediaStore.Video.Media.HEIGHT,
     )
 
     /** Every folder that contains at least one video, sorted by name. */
@@ -97,6 +100,9 @@ class VideoRepository(
             val pathIdx = c.getColumnIndexOrThrow(pathColumn)
             val durationIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
             val addedIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+            val sizeIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+            val widthIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
+            val heightIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
 
             while (c.moveToNext()) {
                 val path = c.relativePath(pathIdx)
@@ -112,6 +118,9 @@ class VideoRepository(
                     relativePath = path,
                     durationMs = c.getLong(durationIdx),
                     dateAdded = c.getLong(addedIdx),
+                    sizeBytes = c.getLong(sizeIdx),
+                    width = c.getInt(widthIdx),
+                    height = c.getInt(heightIdx),
                 )
             }
         }

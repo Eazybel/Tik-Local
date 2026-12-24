@@ -2,6 +2,19 @@ package com.localreels.app.ui
 
 import android.os.SystemClock
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +49,7 @@ import kotlinx.coroutines.isActive
 import java.util.Locale
 
 private const val POLL_INTERVAL_MS = 100L
+private const val IDLE_POLL_INTERVAL_MS = 250L // paused or buffering: nothing moves, so poll less
 private const val LIVE_SEEK_THROTTLE_MS = 80L
 
 /**
@@ -53,6 +67,7 @@ fun IsolatedSeekBar(
     fallbackDurationMs: Long,
     modifier: Modifier = Modifier,
     active: Boolean = true,
+    seekStep: SeekStepController? = null,
 ) {
     var positionMs by remember(player, videoId) { mutableLongStateOf(player?.currentPosition ?: 0L) }
     var durationMs by remember(player, videoId) { mutableLongStateOf(fallbackDurationMs) }
@@ -67,7 +82,7 @@ fun IsolatedSeekBar(
                 val duration = player.duration
                 if (duration != C.TIME_UNSET && duration > 0L) durationMs = duration
             }
-            delay(POLL_INTERVAL_MS)
+            delay(if (player.isPlaying) POLL_INTERVAL_MS else IDLE_POLL_INTERVAL_MS)
         }
     }
 
@@ -132,18 +147,45 @@ fun IsolatedSeekBar(
                 )
             },
         )
-        Text(
-            text = "${formatDuration(shownPositionMs)} / ${formatDuration(duration)}",
-            style = TextStyle(
-                color = Color.White.copy(alpha = 0.9f),
-                fontSize = 12.sp,
-                fontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
-            ),
+        // Rebuilt only when a displayed second changes, not on every 100 ms poll.
+        val shownSeconds = shownPositionMs / 1000L
+        val durationSeconds = duration / 1000L
+        val label = remember(shownSeconds, durationSeconds) {
+            "${formatDuration(shownSeconds * 1000L)} / ${formatDuration(durationSeconds * 1000L)}"
+        }
+        Row(
             modifier = Modifier
-                .padding(horizontal = 20.dp)
-                .align(Alignment.Start),
-        )
+                .fillMaxWidth()
+                .height(TIME_ROW_HEIGHT)
+                .padding(start = 20.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = label,
+                style = TextStyle(
+                    color = Color.White.copy(alpha = 0.9f),
+                    fontSize = 12.sp,
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
+                ),
+            )
+            Spacer(Modifier.weight(1f))
+            if (seekStep != null) {
+                SeekStepButton(
+                    seconds = seekStep.seconds,
+                    enabled = enabled,
+                    onJump = {
+                        val p = player
+                        if (p != null) {
+                            val target = (p.currentPosition + seekStep.millis).coerceIn(0L, duration)
+                            p.seekTo(target)
+                            positionMs = target
+                        }
+                    },
+                    onCycle = { seekStep.cycle() },
+                )
+            }
+        }
     }
 }
 
@@ -157,5 +199,68 @@ internal fun formatDuration(ms: Long): String {
         String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+private val TIME_ROW_HEIGHT = 32.dp
+
+/**
+ * ">> 10s" pill. Tap jumps forward by the step; long-press cycles 5 -> 10 -> 15 -> 30 s. Its state is local to the
+ * seek bar, so neither gesture recomposes anything above it.
+ */
+@Composable
+private fun SeekStepButton(
+    seconds: Int,
+    enabled: Boolean,
+    onJump: () -> Unit,
+    onCycle: () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    var pressed by remember { mutableStateOf(false) }
+    val scale = animateFloatAsState(if (pressed) 0.92f else 1f, label = "seekStepScale")
+    val latestJump by rememberUpdatedState(onJump)
+    val latestCycle by rememberUpdatedState(onCycle)
+
+    Box(
+        modifier = Modifier
+            .graphicsLayer {
+                scaleX = scale.value
+                scaleY = scale.value
+                alpha = if (enabled) 1f else 0.5f
+            }
+            .height(28.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color.Black.copy(alpha = 0.42f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+            .pointerInput(enabled) {
+                if (!enabled) return@pointerInput
+                detectTapGestures(
+                    onPress = {
+                        pressed = true
+                        tryAwaitRelease()
+                        pressed = false
+                    },
+                    onLongPress = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        latestCycle()
+                    },
+                    onTap = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        latestJump()
+                    },
+                )
+            }
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = ">> ${seconds}s",
+            style = TextStyle(
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
+            ),
+        )
     }
 }

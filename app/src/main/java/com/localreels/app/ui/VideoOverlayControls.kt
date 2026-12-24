@@ -88,7 +88,7 @@ import com.localreels.app.model.PlaybackMode
 /** Fixed heights the overlay and the snackbar slot are laid out against. */
 object OverlayMetrics {
     val ChipRowHeight = 40.dp
-    val SeekBarHeight = 68.dp
+    val SeekBarHeight = 80.dp
     /** Gap reserved between the action rail and the chip row, where the snackbar appears. */
     val SnackbarSlot = 52.dp
 }
@@ -125,6 +125,7 @@ fun VideoOverlayControls(
     onToggleHideUi: () -> Unit,
     onMoveToFolder: (LocalVideo, String) -> Unit,
     onOpenTrash: () -> Unit,
+    seekStep: SeekStepController,
     modifier: Modifier = Modifier,
 ) {
     val uiAlpha = animateFloatAsState(if (isUiHidden) 0f else 1f, tween(220), label = "uiAlpha")
@@ -165,6 +166,7 @@ fun VideoOverlayControls(
                 onCyclePlaybackMode = onCyclePlaybackMode,
                 onToggleHideUi = onToggleHideUi,
                 onMoveToFolder = onMoveToFolder,
+                seekStep = seekStep,
             )
         }
 
@@ -276,6 +278,19 @@ private fun BoxScope.TopBar(
                         ),
                         modifier = Modifier.padding(horizontal = 8.dp),
                     )
+                }
+                val info = remember(video.id) { fileInfo(video) }
+                if (info.isNotEmpty()) {
+                    Spacer(Modifier.size(6.dp))
+                    GlassPill(Modifier.height(24.dp)) {
+                        Text(
+                            text = info,
+                            color = Color.White.copy(alpha = 0.9f),
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                    }
                 }
             }
         }
@@ -392,6 +407,7 @@ private fun BoxScope.BottomStack(
     onCyclePlaybackMode: () -> Unit,
     onToggleHideUi: () -> Unit,
     onMoveToFolder: (LocalVideo, String) -> Unit,
+    seekStep: SeekStepController,
 ) {
     val haptics = LocalHapticFeedback.current
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -473,6 +489,7 @@ private fun BoxScope.BottomStack(
             videoId = video?.id ?: -1L,
             fallbackDurationMs = video?.durationMs ?: 0L,
             active = enabled,
+            seekStep = seekStep,
         )
     }
 }
@@ -675,3 +692,25 @@ private fun cleanTitle(name: String): String {
 }
 
 private fun folderLabel(relativePath: String): String = relativePath.trimEnd('/').substringAfterLast('/')
+
+/** "1080p \u2022 14 MB" from the MediaStore index; either part is dropped when unknown. */
+private fun fileInfo(video: LocalVideo): String {
+    val short = minOf(video.width, video.height)
+    val resolution = when {
+        short <= 0 -> null
+        short >= 2160 -> "4K"
+        short >= 1440 -> "1440p"
+        short >= 1080 -> "1080p"
+        short >= 720 -> "720p"
+        short >= 480 -> "480p"
+        else -> "${short}p"
+    }
+    val mb = video.sizeBytes / (1024.0 * 1024.0)
+    val size = when {
+        video.sizeBytes <= 0L -> null
+        mb < 1.0 -> "<1 MB"
+        mb < 1024.0 -> "${mb.toInt()} MB"
+        else -> String.format(java.util.Locale.US, "%.1f GB", mb / 1024.0)
+    }
+    return listOfNotNull(resolution, size).joinToString(" \u2022 ")
+}

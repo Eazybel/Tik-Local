@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
@@ -29,6 +30,7 @@ class PreferencesManager(context: Context) {
         val IS_MUTED = booleanPreferencesKey("is_muted")
         val IS_LOOPING = booleanPreferencesKey("is_looping") // legacy, only read to migrate to PLAYBACK_MODE
         val PLAYBACK_MODE = stringPreferencesKey("playback_mode")
+        val SEEK_STEP_SECONDS = intPreferencesKey("seek_step_seconds")
         val PINNED_FOLDERS = stringPreferencesKey("pinned_folders") // ordered, '\n'-separated
         val FAVORITE_URIS = stringSetPreferencesKey("favorite_uris")
         val TRASHED_URIS = stringSetPreferencesKey("trashed_uris")
@@ -78,6 +80,16 @@ class PreferencesManager(context: Context) {
 
     suspend fun setPlaybackMode(mode: PlaybackMode) {
         store.edit { it[Keys.PLAYBACK_MODE] = mode.name }
+    }
+
+    // ---- Fast-seek step (5, 10, 15 or 30 seconds) ----
+    val seekStepSeconds: Flow<Int> = data.map { prefs ->
+        prefs[Keys.SEEK_STEP_SECONDS]?.takeIf { it in SEEK_STEPS } ?: DEFAULT_SEEK_STEP
+    }.distinctUntilChanged()
+
+    suspend fun setSeekStepSeconds(seconds: Int) {
+        if (seconds !in SEEK_STEPS) return
+        store.edit { it[Keys.SEEK_STEP_SECONDS] = seconds }
     }
 
     // ---- Pinned destination folders (max 3, order preserved) ----
@@ -154,6 +166,9 @@ class PreferencesManager(context: Context) {
         this[Keys.PINNED_FOLDERS]?.split(SEPARATOR)?.filter { it.isNotEmpty() }.orEmpty()
 
     companion object {
+        val SEEK_STEPS = listOf(5, 10, 15, 30)
+        const val DEFAULT_SEEK_STEP = 10
+
         const val MAX_PINNED = 3
         private const val SEPARATOR = "\n"
 

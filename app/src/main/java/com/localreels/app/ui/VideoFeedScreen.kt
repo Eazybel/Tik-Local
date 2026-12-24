@@ -54,7 +54,7 @@ import kotlin.math.abs
 private const val MAX_FLING_PAGES = 6
 
 /** Thumbnails prefetched on each side of the settled page so even a hard fling lands on cached frames. */
-private const val PREFETCH_RADIUS = 3
+private const val PREFETCH_RADIUS = 2
 
 /** Within this distance of the end, a saved resume position restarts the video instead. */
 private const val RESUME_END_MARGIN_MS = 1_000L
@@ -74,6 +74,7 @@ fun VideoFeedScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val thumbnailLoader = rememberThumbnailLoader()
+    val seekStep = rememberSeekStepController() // never read here, so a step change doesn't recompose the feed
     var resumeConsumed by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -128,6 +129,7 @@ fun VideoFeedScreen(
                 onRestoreUi = viewModel::toggleHideUi,
                 onSaveResume = viewModel::saveResumePosition,
                 selectedFolder = state.selectedFolder,
+                seekStep = seekStep,
                 scrollRequest = state.scrollRequest,
                 onScrollRequestConsumed = viewModel::consumeScrollRequest,
                 overlay = { pagerState ->
@@ -156,6 +158,7 @@ fun VideoFeedScreen(
                         onToggleHideUi = viewModel::toggleHideUi,
                         onMoveToFolder = viewModel::moveVideo,
                         onOpenTrash = { showTrash = true },
+                        seekStep = seekStep,
                     )
                 },
             )
@@ -216,6 +219,7 @@ private fun FeedPager(
     onRestoreUi: () -> Unit,
     onSaveResume: (videoUri: String, positionMs: Long) -> Unit,
     selectedFolder: String?,
+    seekStep: SeekStepController,
     scrollRequest: ScrollRequest?,
     onScrollRequestConsumed: (Long) -> Unit,
     overlay: @Composable (PagerState) -> Unit,
@@ -296,8 +300,11 @@ private fun FeedPager(
     DisposableEffect(pool, pagerState) {
         pool.onVideoEnded = {
             val next = pagerState.currentPage + 1
-            if (!latestIsLooping && next < latestVideos.size) {
-                scope.launch { pagerState.animateScrollToPage(next) }
+            if (!latestIsLooping) {
+                when {
+                    next < latestVideos.size -> scope.launch { pagerState.animateScrollToPage(next) }
+                    latestVideos.size > 1 -> scope.launch { pagerState.scrollToPage(0) } // end of list: wrap to the top
+                }
             }
         }
         onDispose { pool.onVideoEnded = null }
@@ -356,6 +363,7 @@ private fun FeedPager(
                 onUserPausedChange = { paused -> pausedUri = if (paused) video.uri else null },
                 onRestoreUi = onRestoreUi,
                 onSpeed2xChange = onSpeed2xChange,
+                seekStep = seekStep,
             )
         }
 

@@ -15,6 +15,10 @@ data class LocalVideo(
     /** Seconds since epoch (MediaStore DATE_ADDED). */
     val dateAdded: Long,
     val isFavorite: Boolean = false,
+    /** From the MediaStore index (no file access); 0 when unknown. */
+    val sizeBytes: Long = 0L,
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 @Immutable

@@ -174,6 +174,8 @@ class ExoPlayerPool(context: Context) {
                 // Local files read instantly, so small buffers keep memory low with three 4K-capable players.
                 DefaultLoadControl.Builder()
                     .setBufferDurationsMs(1_500, 5_000, 200, 500)
+                    // Hard cap per player: three high-bitrate 4K files could otherwise buffer tens of MB each.
+                    .setTargetBufferBytes(TARGET_BUFFER_BYTES)
                     .build()
             )
             .setAudioAttributes(
@@ -222,5 +224,6 @@ class ExoPlayerPool(context: Context) {
 
     private companion object {
         const val MAX_PLAYERS = 3
+        const val TARGET_BUFFER_BYTES = 16 * 1024 * 1024
     }
 }

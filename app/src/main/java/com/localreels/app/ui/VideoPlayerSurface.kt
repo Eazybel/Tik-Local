@@ -3,6 +3,7 @@ package com.localreels.app.ui
 import android.content.Context
 import android.view.LayoutInflater
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
@@ -27,6 +28,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
@@ -54,7 +57,9 @@ import coil3.video.VideoFrameDecoder
 import coil3.video.videoFrameMillis
 import com.localreels.app.R
 import com.localreels.app.model.LocalVideo
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** One shared loader so the feed's prefetched thumbnails hit the same memory cache as every page. */
 @Composable
@@ -63,7 +68,7 @@ fun rememberThumbnailLoader(): ImageLoader {
     return remember(context) {
         ImageLoader.Builder(context)
             .components { add(VideoFrameDecoder.Factory()) }
-            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.2).build() }
+            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.25).build() }
             .build()
     }
 }
@@ -99,6 +104,7 @@ fun VideoPlayerSurface(
     onUserPausedChange: (paused: Boolean) -> Unit,
     onRestoreUi: () -> Unit,
     onSpeed2xChange: (active: Boolean) -> Unit,
+    seekStep: SeekStepController,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -142,6 +148,15 @@ fun VideoPlayerSurface(
     val restoreUi by rememberUpdatedState(onRestoreUi)
     val pausedChange by rememberUpdatedState(onUserPausedChange)
     val speedChange by rememberUpdatedState(onSpeed2xChange)
+    val currentPage by rememberUpdatedState(isCurrent)
+
+    // Double-tap skip feedback. All of it lives in this page; the alpha is animated in the draw phase, so
+    // showing the indicator never recomposes the feed.
+    val scope = rememberCoroutineScope()
+    val skipAlpha = remember { Animatable(0f) }
+    var skipLabel by remember { mutableStateOf("") }
+    var skipForward by remember { mutableStateOf(true) }
+    var skipJob by remember { mutableStateOf<Job?>(null) }
     var speedHeld by remember { mutableStateOf(false) }
 
     // If the page leaves composition mid-hold, never leave the feed stuck at 2x.
@@ -166,6 +181,26 @@ fun VideoPlayerSurface(
                         speedHeld = true
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                         speedChange(true)
+                    },
+                    onDoubleTap = { offset ->
+                        val p = currentPlayer
+                        if (p != null && currentPage && !uiHidden) {
+                            val forward = offset.x >= size.width / 2f
+                            val stepMs = seekStep.millis
+                            val duration = p.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: video.durationMs
+                            val target = (p.currentPosition + if (forward) stepMs else -stepMs)
+                                .coerceIn(0L, duration.coerceAtLeast(1L))
+                            p.seekTo(target)
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            skipForward = forward
+                            skipLabel = if (forward) "${seekStep.seconds}s >>" else "<< ${seekStep.seconds}s"
+                            skipJob?.cancel()
+                            skipJob = scope.launch {
+                                skipAlpha.snapTo(1f)
+                                delay(SKIP_HOLD_MS)
+                                skipAlpha.animateTo(0f, tween(250))
+                            }
+                        }
                     },
                     onTap = {
                         val p = currentPlayer
@@ -193,7 +228,7 @@ fun VideoPlayerSurface(
         }
 
         AsyncImage(
-            model = thumbnailRequest(context, video),
+            model = remember(video.id) { thumbnailRequest(context, video) },
             contentDescription = null,
             imageLoader = thumbnailLoader,
             contentScale = ContentScale.Fit,
@@ -201,6 +236,21 @@ fun VideoPlayerSurface(
                 .fillMaxSize()
                 .graphicsLayer { alpha = thumbnailAlpha.value },
         )
+
+        if (skipLabel.isNotEmpty()) {
+            Text(
+                text = skipLabel,
+                color = Color.White,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(if (skipForward) Alignment.CenterEnd else Alignment.CenterStart)
+                    .padding(horizontal = 32.dp)
+                    .graphicsLayer { alpha = skipAlpha.value }
+                    .background(Color.Black.copy(alpha = 0.5f), RoundedCornerShape(50))
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            )
+        }
 
         AnimatedVisibility(
             visible = isCurrent && isUserPaused,
@@ -248,3 +298,4 @@ fun VideoPlayerSurface(
 }
 
 private const val FIRST_FRAME_FALLBACK_MS = 500L
+private const val SKIP_HOLD_MS = 450L
