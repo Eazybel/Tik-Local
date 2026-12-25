@@ -125,7 +125,7 @@ fun VideoOverlayControls(
     onToggleHideUi: () -> Unit,
     onMoveToFolder: (LocalVideo, String) -> Unit,
     onOpenTrash: () -> Unit,
-    seekStep: SeekStepController,
+    playbackSpeed: PlaybackSpeedController,
     modifier: Modifier = Modifier,
 ) {
     val uiAlpha = animateFloatAsState(if (isUiHidden) 0f else 1f, tween(220), label = "uiAlpha")
@@ -166,7 +166,7 @@ fun VideoOverlayControls(
                 onCyclePlaybackMode = onCyclePlaybackMode,
                 onToggleHideUi = onToggleHideUi,
                 onMoveToFolder = onMoveToFolder,
-                seekStep = seekStep,
+                playbackSpeed = playbackSpeed,
             )
         }
 
@@ -407,7 +407,7 @@ private fun BoxScope.BottomStack(
     onCyclePlaybackMode: () -> Unit,
     onToggleHideUi: () -> Unit,
     onMoveToFolder: (LocalVideo, String) -> Unit,
-    seekStep: SeekStepController,
+    playbackSpeed: PlaybackSpeedController,
 ) {
     val haptics = LocalHapticFeedback.current
     Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
@@ -489,7 +489,7 @@ private fun BoxScope.BottomStack(
             videoId = video?.id ?: -1L,
             fallbackDurationMs = video?.durationMs ?: 0L,
             active = enabled,
-            seekStep = seekStep,
+            playbackSpeed = playbackSpeed,
         )
     }
 }

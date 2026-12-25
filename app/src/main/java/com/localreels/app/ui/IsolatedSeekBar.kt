@@ -67,7 +67,7 @@ fun IsolatedSeekBar(
     fallbackDurationMs: Long,
     modifier: Modifier = Modifier,
     active: Boolean = true,
-    seekStep: SeekStepController? = null,
+    playbackSpeed: PlaybackSpeedController? = null,
 ) {
     var positionMs by remember(player, videoId) { mutableLongStateOf(player?.currentPosition ?: 0L) }
     var durationMs by remember(player, videoId) { mutableLongStateOf(fallbackDurationMs) }
@@ -170,19 +170,12 @@ fun IsolatedSeekBar(
                 ),
             )
             Spacer(Modifier.weight(1f))
-            if (seekStep != null) {
-                SeekStepButton(
-                    seconds = seekStep.seconds,
+            if (playbackSpeed != null) {
+                SpeedButton(
+                    speed = playbackSpeed.speed,
                     enabled = enabled,
-                    onJump = {
-                        val p = player
-                        if (p != null) {
-                            val target = (p.currentPosition + seekStep.millis).coerceIn(0L, duration)
-                            p.seekTo(target)
-                            positionMs = target
-                        }
-                    },
-                    onCycle = { seekStep.cycle() },
+                    onCycle = playbackSpeed::cycle,
+                    onReset = playbackSpeed::reset,
                 )
             }
         }
@@ -205,21 +198,23 @@ internal fun formatDuration(ms: Long): String {
 private val TIME_ROW_HEIGHT = 32.dp
 
 /**
- * ">> 10s" pill. Tap jumps forward by the step; long-press cycles 5 -> 10 -> 15 -> 30 s. Its state is local to the
- * seek bar, so neither gesture recomposes anything above it.
+ * Speed pill. Tap cycles 1x -> 1.5x -> 2x -> 3x; long-press snaps back to 1x. Subtle at 1x, cyan when faster.
+ * Its state is local to the seek bar, so neither gesture recomposes anything above it.
  */
 @Composable
-private fun SeekStepButton(
-    seconds: Int,
+private fun SpeedButton(
+    speed: Float,
     enabled: Boolean,
-    onJump: () -> Unit,
     onCycle: () -> Unit,
+    onReset: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     var pressed by remember { mutableStateOf(false) }
-    val scale = animateFloatAsState(if (pressed) 0.92f else 1f, label = "seekStepScale")
-    val latestJump by rememberUpdatedState(onJump)
+    val scale = animateFloatAsState(if (pressed) 0.92f else 1f, label = "speedScale")
     val latestCycle by rememberUpdatedState(onCycle)
+    val latestReset by rememberUpdatedState(onReset)
+    val boosted = speed > 1f
+    val shape = RoundedCornerShape(50)
 
     Box(
         modifier = Modifier
@@ -229,9 +224,13 @@ private fun SeekStepButton(
                 alpha = if (enabled) 1f else 0.5f
             }
             .height(28.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color.Black.copy(alpha = 0.42f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(50))
+            .clip(shape)
+            .background(if (boosted) SpeedAccent.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.42f))
+            .border(
+                width = if (boosted) 1.dp else 0.5.dp,
+                color = if (boosted) SpeedAccent else Color.White.copy(alpha = 0.14f),
+                shape = shape,
+            )
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 detectTapGestures(
@@ -242,21 +241,21 @@ private fun SeekStepButton(
                     },
                     onLongPress = {
                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        latestCycle()
+                        latestReset()
                     },
                     onTap = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        latestJump()
+                        latestCycle()
                     },
                 )
             }
-            .padding(horizontal = 12.dp),
+            .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = ">> ${seconds}s",
+            text = speedLabel(speed),
             style = TextStyle(
-                color = Color.White,
+                color = if (boosted) SpeedAccent else Color.White,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace,
@@ -264,3 +263,8 @@ private fun SeekStepButton(
         )
     }
 }
+
+private val SpeedAccent = Color(0xFF25F4EE)
+
+private fun speedLabel(speed: Float): String =
+    if (speed % 1f == 0f) "${speed.toInt()}x" else "${speed}x"

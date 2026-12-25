@@ -50,9 +50,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-/** Pages a single fling may travel. Above 1 so a hard fling can cross several videos, which fling protection handles. */
-private const val MAX_FLING_PAGES = 6
-
 /** Thumbnails prefetched on each side of the settled page so even a hard fling lands on cached frames. */
 private const val PREFETCH_RADIUS = 2
 
@@ -74,6 +71,7 @@ fun VideoFeedScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val thumbnailLoader = rememberThumbnailLoader()
+    val playbackSpeed = rememberPlaybackSpeedController(exoPlayerPool) // read only by the speed button
     val seekStep = rememberSeekStepController() // never read here, so a step change doesn't recompose the feed
     var resumeConsumed by remember { mutableStateOf(false) }
 
@@ -124,7 +122,7 @@ fun VideoFeedScreen(
                 onResumeConsumed = { resumeConsumed = true },
                 onSpeed2xChange = { active ->
                     viewModel.setSpeed2x(active)
-                    exoPlayerPool.setPlaybackSpeed(if (active) 2.0f else 1.0f)
+                    playbackSpeed.setHeld(active) // release restores the selected speed, not 1x
                 },
                 onRestoreUi = viewModel::toggleHideUi,
                 onSaveResume = viewModel::saveResumePosition,
@@ -158,7 +156,7 @@ fun VideoFeedScreen(
                         onToggleHideUi = viewModel::toggleHideUi,
                         onMoveToFolder = viewModel::moveVideo,
                         onOpenTrash = { showTrash = true },
-                        seekStep = seekStep,
+                        playbackSpeed = playbackSpeed,
                     )
                 },
             )
@@ -344,7 +342,7 @@ private fun FeedPager(
             beyondViewportPageCount = 0,
             flingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
-                pagerSnapDistance = PagerSnapDistance.atMost(MAX_FLING_PAGES),
+                pagerSnapDistance = PagerSnapDistance.atMost(1) // one page per swipe,
             ),
         ) { page ->
             val video = videos[page]

@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -31,6 +32,7 @@ class PreferencesManager(context: Context) {
         val IS_LOOPING = booleanPreferencesKey("is_looping") // legacy, only read to migrate to PLAYBACK_MODE
         val PLAYBACK_MODE = stringPreferencesKey("playback_mode")
         val SEEK_STEP_SECONDS = intPreferencesKey("seek_step_seconds")
+        val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val PINNED_FOLDERS = stringPreferencesKey("pinned_folders") // ordered, '\n'-separated
         val FAVORITE_URIS = stringSetPreferencesKey("favorite_uris")
         val TRASHED_URIS = stringSetPreferencesKey("trashed_uris")
@@ -90,6 +92,16 @@ class PreferencesManager(context: Context) {
     suspend fun setSeekStepSeconds(seconds: Int) {
         if (seconds !in SEEK_STEPS) return
         store.edit { it[Keys.SEEK_STEP_SECONDS] = seconds }
+    }
+
+    // ---- Hands-free playback speed (1x, 1.5x, 2x, 3x) ----
+    val playbackSpeed: Flow<Float> = data.map { prefs ->
+        prefs[Keys.PLAYBACK_SPEED]?.takeIf { it in SPEEDS } ?: 1f
+    }.distinctUntilChanged()
+
+    suspend fun setPlaybackSpeed(speed: Float) {
+        if (speed !in SPEEDS) return
+        store.edit { it[Keys.PLAYBACK_SPEED] = speed }
     }
 
     // ---- Pinned destination folders (max 3, order preserved) ----
@@ -167,6 +179,7 @@ class PreferencesManager(context: Context) {
 
     companion object {
         val SEEK_STEPS = listOf(5, 10, 15, 30)
+        val SPEEDS = listOf(1f, 1.5f, 2f, 3f)
         const val DEFAULT_SEEK_STEP = 10
 
         const val MAX_PINNED = 3
