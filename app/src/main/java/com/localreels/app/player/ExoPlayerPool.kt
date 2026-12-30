@@ -13,7 +13,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaItem as LocalMedia
 import com.localreels.app.model.MediaType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -39,7 +39,7 @@ class ExoPlayerPool(context: Context) {
     private val appContext = context.applicationContext
     private val slots = ArrayList<Slot>(MAX_PLAYERS)
 
-    private var videos: List<MediaItem> = emptyList()
+    private var videos: List<LocalMedia> = emptyList()
     private var currentIndex = -1
     private var currentSlot: Slot? = null
 
@@ -63,7 +63,7 @@ class ExoPlayerPool(context: Context) {
      * default 0 a video that is already playing keeps its position, so calling this again after a list change
      * (favorite toggled, item deleted) never restarts the current video.
      */
-    fun prepareWindow(videos: List<MediaItem>, currentIndex: Int, startPositionMs: Long = 0L) {
+    fun prepareWindow(videos: List<LocalMedia>, currentIndex: Int, startPositionMs: Long = 0L) {
         checkMainThread()
         this.videos = videos
 
