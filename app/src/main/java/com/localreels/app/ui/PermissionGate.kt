@@ -77,8 +77,8 @@ fun PermissionGate(
                 !ActivityCompat.shouldShowRequestPermissionRationale(activity, mediaPermissions().first())
 
             GateScreen(
-                title = "Allow access to your videos",
-                body = "This app plays the videos stored on your device and needs permission to read them.",
+                title = "Allow access to your media",
+                body = "This app plays the videos, photos and music stored on your device and needs permission to read them.",
                 primaryLabel = if (permanentlyDenied) "Open settings" else "Grant access",
                 onPrimary = {
                     if (permanentlyDenied) {
@@ -139,7 +139,12 @@ private fun GateScreen(
 }
 
 private fun mediaPermissions(): Array<String> = when {
-    Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_VIDEO)
+    // Video is required; photo and audio are requested in the same prompt so every filter works from the start.
+    Build.VERSION.SDK_INT >= 33 -> arrayOf(
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.READ_MEDIA_IMAGES,
+        Manifest.permission.READ_MEDIA_AUDIO,
+    )
     Build.VERSION.SDK_INT >= 29 -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
     else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE)
 }
@@ -168,4 +173,19 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/**
+ * Permissions [filter] needs that are not granted yet. Installs upgraded from the video-only version have only
+ * READ_MEDIA_VIDEO, so choosing Photo or Audio asks for the rest. Empty below Android 13, where one storage
+ * permission covers everything.
+ */
+internal fun Context.missingPermissionsFor(filter: com.localreels.app.model.MediaFilter): Array<String> {
+    if (Build.VERSION.SDK_INT < 33) return emptyArray()
+    val needed = buildList {
+        if (filter.matches(com.localreels.app.model.MediaType.VIDEO)) add(Manifest.permission.READ_MEDIA_VIDEO)
+        if (filter.matches(com.localreels.app.model.MediaType.PHOTO)) add(Manifest.permission.READ_MEDIA_IMAGES)
+        if (filter.matches(com.localreels.app.model.MediaType.AUDIO)) add(Manifest.permission.READ_MEDIA_AUDIO)
+    }
+    return needed.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }.toTypedArray()
 }

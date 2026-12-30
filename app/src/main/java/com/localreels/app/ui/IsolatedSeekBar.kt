@@ -63,18 +63,18 @@ private const val LIVE_SEEK_THROTTLE_MS = 80L
 @Composable
 fun IsolatedSeekBar(
     player: ExoPlayer?,
-    videoId: Long,
+    videoKey: String,
     fallbackDurationMs: Long,
     modifier: Modifier = Modifier,
     active: Boolean = true,
     playbackSpeed: PlaybackSpeedController? = null,
 ) {
-    var positionMs by remember(player, videoId) { mutableLongStateOf(player?.currentPosition ?: 0L) }
-    var durationMs by remember(player, videoId) { mutableLongStateOf(fallbackDurationMs) }
-    var dragFraction by remember(player, videoId) { mutableStateOf<Float?>(null) }
-    val lastSeekAt = remember(player, videoId) { LongArray(1) }
+    var positionMs by remember(player, videoKey) { mutableLongStateOf(player?.currentPosition ?: 0L) }
+    var durationMs by remember(player, videoKey) { mutableLongStateOf(fallbackDurationMs) }
+    var dragFraction by remember(player, videoKey) { mutableStateOf<Float?>(null) }
+    val lastSeekAt = remember(player, videoKey) { LongArray(1) }
 
-    LaunchedEffect(player, videoId, active) {
+    LaunchedEffect(player, videoKey, active) {
         if (player == null || !active) return@LaunchedEffect
         while (isActive) {
             if (dragFraction == null) {

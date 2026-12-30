@@ -48,13 +48,27 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.localreels.app.data.FileOperationManager
 import com.localreels.app.model.FolderItem
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 
 private val SheetBg = Color.Black
 private val RowBg = Color(0xFF1C1C1E)
 private val Accent = Color(0xFFFF2D55)
 private val Muted = Color.White.copy(alpha = 0.55f)
-private val Roots = listOf("Movies", "Download")
+
+/** Top-level folders MediaStore accepts for each media type (Download and Documents take anything). */
+private fun rootsFor(type: MediaType): List<String> = when (type) {
+    MediaType.VIDEO -> listOf("Movies", "Download")
+    MediaType.PHOTO -> listOf("Pictures", "DCIM", "Download")
+    MediaType.AUDIO -> listOf("Music", "Download")
+}
+
+private fun allowedFolder(type: MediaType, relativePath: String): Boolean {
+    if (type == MediaType.VIDEO) return true // unchanged: every folder that already holds videos
+    val top = relativePath.substringBefore('/')
+    return top == "Download" || top == "Documents" || top in rootsFor(type) ||
+        (type == MediaType.AUDIO && top in setOf("Podcasts", "Audiobooks", "Recordings"))
+}
 
 /**
  * Move [video] into an existing folder, or create a new one under Movies/ or Download/ and move it there.
@@ -63,20 +77,23 @@ private val Roots = listOf("Movies", "Download")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FolderPickerSheet(
-    video: LocalVideo,
+    video: MediaItem,
     folders: List<FolderItem>,
-    onMove: (LocalVideo, String) -> Unit,
+    onMove: (MediaItem, String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
     val currentPath = FileOperationManager.normalizeRelativePath(video.relativePath)
-    var root by remember { mutableStateOf(Roots.first()) }
+    val roots = remember(video.type) { rootsFor(video.type) }
+    var root by remember(video.type) { mutableStateOf(roots.first()) }
     var newName by remember { mutableStateOf("") }
 
     val cleanName = newName.replace(Regex("[\\\\/:*?\"<>|]"), "").trim().trim('.')
     val newPath = if (cleanName.isBlank()) "" else FileOperationManager.normalizeRelativePath("$root/$cleanName")
     val alreadyThere = newPath.isNotEmpty() && newPath.equals(currentPath, ignoreCase = true)
     val canCreate = newPath.isNotEmpty() && !alreadyThere
+
+    val visibleFolders = remember(folders, video.type) { folders.filter { allowedFolder(video.type, it.relativePath) } }
 
     fun move(path: String) {
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -97,7 +114,7 @@ fun FolderPickerSheet(
             contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp, vertical = 4.dp),
         ) {
             item {
-                Text("Move to folder", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text(when (video.type) { MediaType.VIDEO -> "Move video to folder"; MediaType.PHOTO -> "Move photo to folder"; MediaType.AUDIO -> "Move audio to folder" }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                 Spacer(Modifier.size(2.dp))
             }
             item {
@@ -109,7 +126,7 @@ fun FolderPickerSheet(
                     Spacer(Modifier.width(8.dp))
                     Text("New folder", fontWeight = FontWeight.Medium)
                     Spacer(Modifier.weight(1f))
-                    Roots.forEach { r ->
+                    roots.forEach { r ->
                         FilterChip(
                             selected = root == r,
                             onClick = {
@@ -144,7 +161,7 @@ fun FolderPickerSheet(
                         supportingText = {
                             Text(
                                 when {
-                                    alreadyThere -> "Video is already in this folder"
+                                    alreadyThere -> "Already in this folder"
                                     canCreate -> "Creates $newPath"
                                     else -> " "
                                 },
@@ -173,7 +190,7 @@ fun FolderPickerSheet(
             item {
                 Text("Existing folders", color = Muted, modifier = Modifier.padding(top = 4.dp))
             }
-            items(folders, key = { it.relativePath }) { folder ->
+            items(visibleFolders, key = { it.relativePath }) { folder ->
                 val isCurrent = FileOperationManager.normalizeRelativePath(folder.relativePath) == currentPath
                 FolderRow(folder = folder, isCurrent = isCurrent, onClick = { move(folder.relativePath) })
             }

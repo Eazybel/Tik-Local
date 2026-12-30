@@ -9,9 +9,10 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
 import android.provider.MediaStore
-import com.localreels.app.model.FolderItem
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -22,12 +23,12 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.withContext
 
+/** Queries MediaStore for videos, photos and audio. Only cheap indexed columns; no file is ever opened. */
 class VideoRepository(
     context: Context,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val resolver: ContentResolver = context.applicationContext.contentResolver
-    private val collection = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
 
     // RELATIVE_PATH exists only on API 29+. On API 26-28 derive it from DATA instead.
     private val hasRelativePath = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
@@ -37,97 +38,104 @@ class VideoRepository(
     @Suppress("DEPRECATION")
     private val storageRoot: String = Environment.getExternalStorageDirectory().absolutePath
 
-    // Only cheap indexed columns: no thumbnails, resolution, codec or metadata retriever.
-    private val folderProjection = arrayOf(
-        MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
-        pathColumn,
-    )
-    private val videoProjection = arrayOf(
-        MediaStore.Video.Media._ID,
-        MediaStore.Video.Media.DISPLAY_NAME,
-        MediaStore.Video.Media.BUCKET_DISPLAY_NAME,
-        pathColumn,
-        MediaStore.Video.Media.DURATION,
-        MediaStore.Video.Media.DATE_ADDED,
-        MediaStore.Video.Media.SIZE,
-        MediaStore.Video.Media.WIDTH,
-        MediaStore.Video.Media.HEIGHT,
-    )
-
-    /** Every folder that contains at least one video, sorted by name. */
-    suspend fun getFolders(): List<FolderItem> = withContext(dispatcher) {
-        val folders = LinkedHashMap<String, Pair<String, Int>>() // relativePath -> (bucketName, count)
-        resolver.query(collection, folderProjection, null, null, null)?.use { c ->
-            val bucketIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
-            val pathIdx = c.getColumnIndexOrThrow(pathColumn)
-            while (c.moveToNext()) {
-                val path = c.relativePath(pathIdx)
-                val prev = folders[path]
-                val name = prev?.first ?: c.stringOrNull(bucketIdx) ?: path.folderLabel()
-                folders[path] = name to ((prev?.second ?: 0) + 1)
+    /**
+     * Every item of the requested [types], newest-first by DATE_MODIFIED (ties by id) across all types.
+     * A type whose permission is missing just returns nothing.
+     */
+    suspend fun getMedia(types: Set<MediaType>): List<MediaItem> = withContext(dispatcher) {
+        val all = ArrayList<MediaItem>()
+        for (type in types) {
+            try {
+                query(type, all)
+            } catch (e: SecurityException) {
+                // READ_MEDIA_IMAGES / READ_MEDIA_AUDIO not granted (yet): that type is empty.
             }
         }
-        folders
-            .map { (path, v) -> FolderItem(bucketName = v.first, relativePath = path, videoCount = v.second) }
-            .sortedBy { it.bucketName.lowercase() }
+        if (types.size > 1) {
+            all.sortWith(compareByDescending<MediaItem> { it.dateModified }.thenByDescending { it.id })
+        }
+        all
     }
 
-    /** Videos newest-first. [relativePath] = null returns videos from all folders. */
-    suspend fun getVideos(relativePath: String?): List<LocalVideo> = withContext(dispatcher) {
-        val selection: String?
-        val selectionArgs: Array<String>?
-        when {
-            relativePath == null -> {
-                selection = null
-                selectionArgs = null
-            }
-            hasRelativePath -> {
-                selection = "${MediaStore.MediaColumns.RELATIVE_PATH} = ?"
-                selectionArgs = arrayOf(relativePath)
-            }
-            else -> {
-                selection = "${MediaStore.MediaColumns.DATA} LIKE ?"
-                selectionArgs = arrayOf("$storageRoot/$relativePath%")
-            }
-        }
-        val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC, ${MediaStore.Video.Media._ID} DESC"
+    private fun query(type: MediaType, out: MutableList<MediaItem>) {
+        val collection = collectionUri(type)
+        val isVideo = type == MediaType.VIDEO
+        val isPhoto = type == MediaType.PHOTO
+        val isAudio = type == MediaType.AUDIO
+        // Audio only gained BUCKET_DISPLAY_NAME with RELATIVE_PATH (API 29); older versions use the folder name.
+        val hasBucket = !isAudio || hasRelativePath
 
-        val videos = ArrayList<LocalVideo>()
-        resolver.query(collection, videoProjection, selection, selectionArgs, sortOrder)?.use { c ->
-            val idIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
-            val nameIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DISPLAY_NAME)
-            val bucketIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.BUCKET_DISPLAY_NAME)
+        val columns = ArrayList<String>(16)
+        columns += MediaStore.MediaColumns._ID
+        columns += MediaStore.MediaColumns.DISPLAY_NAME
+        if (hasBucket) columns += MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
+        columns += pathColumn
+        columns += MediaStore.MediaColumns.DATE_ADDED
+        columns += MediaStore.MediaColumns.DATE_MODIFIED
+        columns += MediaStore.MediaColumns.SIZE
+        columns += MediaStore.MediaColumns.MIME_TYPE
+        if (isVideo || isAudio) columns += MediaStore.Video.Media.DURATION
+        if (isVideo || isPhoto) {
+            columns += MediaStore.MediaColumns.WIDTH
+            columns += MediaStore.MediaColumns.HEIGHT
+        }
+        if (isAudio) {
+            columns += MediaStore.Audio.Media.ARTIST
+            columns += MediaStore.Audio.Media.ALBUM
+            columns += MediaStore.Audio.Media.ALBUM_ID
+        }
+
+        // Skip ringtones, notification sounds and alarms.
+        val selection = if (isAudio) {
+            "${MediaStore.Audio.Media.IS_RINGTONE} = 0 AND ${MediaStore.Audio.Media.IS_NOTIFICATION} = 0 " +
+                "AND ${MediaStore.Audio.Media.IS_ALARM} = 0"
+        } else {
+            null
+        }
+        val sortOrder = "${MediaStore.MediaColumns.DATE_MODIFIED} DESC, ${MediaStore.MediaColumns._ID} DESC"
+
+        resolver.query(collection, columns.toTypedArray(), selection, null, sortOrder)?.use { c ->
+            val idIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+            val nameIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+            val bucketIdx = if (hasBucket) c.getColumnIndexOrThrow(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME) else -1
             val pathIdx = c.getColumnIndexOrThrow(pathColumn)
-            val durationIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
-            val addedIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
-            val sizeIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
-            val widthIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.WIDTH)
-            val heightIdx = c.getColumnIndexOrThrow(MediaStore.Video.Media.HEIGHT)
+            val addedIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+            val modifiedIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
+            val sizeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+            val mimeIdx = c.getColumnIndexOrThrow(MediaStore.MediaColumns.MIME_TYPE)
+            val durationIdx = if (isVideo || isAudio) c.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION) else -1
+            val widthIdx = if (isVideo || isPhoto) c.getColumnIndexOrThrow(MediaStore.MediaColumns.WIDTH) else -1
+            val heightIdx = if (isVideo || isPhoto) c.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT) else -1
+            val artistIdx = if (isAudio) c.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST) else -1
+            val albumIdx = if (isAudio) c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM) else -1
+            val albumIdIdx = if (isAudio) c.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID) else -1
 
             while (c.moveToNext()) {
                 val path = c.relativePath(pathIdx)
-                // The legacy LIKE query also matches sub-folders; keep the exact folder only.
-                if (relativePath != null && path != relativePath) continue
-
                 val id = c.getLong(idIdx)
-                videos += LocalVideo(
+                out += MediaItem(
                     id = id,
                     uri = ContentUris.withAppendedId(collection, id),
                     displayName = c.stringOrNull(nameIdx).orEmpty(),
-                    folderName = c.stringOrNull(bucketIdx) ?: path.folderLabel(),
+                    folderName = (if (bucketIdx >= 0) c.stringOrNull(bucketIdx) else null) ?: path.folderLabel(),
                     relativePath = path,
-                    durationMs = c.getLong(durationIdx),
+                    durationMs = if (durationIdx >= 0) c.getLong(durationIdx) else 0L,
                     dateAdded = c.getLong(addedIdx),
                     sizeBytes = c.getLong(sizeIdx),
-                    width = c.getInt(widthIdx),
-                    height = c.getInt(heightIdx),
+                    width = if (widthIdx >= 0) c.getInt(widthIdx) else 0,
+                    height = if (heightIdx >= 0) c.getInt(heightIdx) else 0,
+                    type = type,
+                    mimeType = c.stringOrNull(mimeIdx).orEmpty(),
+                    dateModified = c.getLong(modifiedIdx),
+                    artist = if (artistIdx >= 0) c.stringOrNull(artistIdx)?.takeUnless { it == UNKNOWN_ARTIST } else null,
+                    album = if (albumIdx >= 0) c.stringOrNull(albumIdx) else null,
+                    albumId = if (albumIdIdx >= 0) c.getLong(albumIdIdx) else 0L,
                 )
             }
         }
-        videos
     }
 
-    /** Emits (debounced) whenever the video collection changes; re-query on each emission. */
+    /** Emits (debounced) whenever any media collection changes; re-query on each emission. */
     @OptIn(FlowPreview::class)
     fun changes(): Flow<Unit> = callbackFlow<Unit> {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
@@ -135,7 +143,7 @@ class VideoRepository(
                 trySend(Unit)
             }
         }
-        resolver.registerContentObserver(collection, true, observer)
+        MediaType.entries.forEach { resolver.registerContentObserver(collectionUri(it), true, observer) }
         awaitClose { resolver.unregisterContentObserver(observer) }
     }.conflate().debounce(500)
 
@@ -153,4 +161,14 @@ class VideoRepository(
     }
 
     private fun String.folderLabel(): String = trimEnd('/').substringAfterLast('/')
+
+    companion object {
+        private const val UNKNOWN_ARTIST = "<unknown>"
+
+        fun collectionUri(type: MediaType): Uri = when (type) {
+            MediaType.VIDEO -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            MediaType.PHOTO -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            MediaType.AUDIO -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+    }
 }

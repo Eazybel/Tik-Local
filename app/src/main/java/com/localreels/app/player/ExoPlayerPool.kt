@@ -13,7 +13,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -38,7 +39,7 @@ class ExoPlayerPool(context: Context) {
     private val appContext = context.applicationContext
     private val slots = ArrayList<Slot>(MAX_PLAYERS)
 
-    private var videos: List<LocalVideo> = emptyList()
+    private var videos: List<MediaItem> = emptyList()
     private var currentIndex = -1
     private var currentSlot: Slot? = null
 
@@ -62,7 +63,7 @@ class ExoPlayerPool(context: Context) {
      * default 0 a video that is already playing keeps its position, so calling this again after a list change
      * (favorite toggled, item deleted) never restarts the current video.
      */
-    fun prepareWindow(videos: List<LocalVideo>, currentIndex: Int, startPositionMs: Long = 0L) {
+    fun prepareWindow(videos: List<MediaItem>, currentIndex: Int, startPositionMs: Long = 0L) {
         checkMainThread()
         this.videos = videos
 
@@ -76,7 +77,10 @@ class ExoPlayerPool(context: Context) {
         this.currentIndex = currentIndex
         currentSlot = null
 
-        val wantedIndices = (currentIndex - 1..currentIndex + 1).filter { it in videos.indices }
+        // Photos and audio never get a player. When the current item is one of them, only the neighbouring
+        // videos stay prepared (paused) and nothing plays.
+        val wantedIndices = (currentIndex - 1..currentIndex + 1)
+            .filter { it in videos.indices && videos[it].type == MediaType.VIDEO }
         val wantedUris = wantedIndices.map { videos[it].uri }
 
         // 1. Stop players whose video left the window.
@@ -117,7 +121,9 @@ class ExoPlayerPool(context: Context) {
     /** The player holding the video at [index], or null if it is outside the current window. */
     fun getPlayerForIndex(index: Int): ExoPlayer? {
         if (index !in (currentIndex - 1)..(currentIndex + 1)) return null
-        val uri = videos.getOrNull(index)?.uri ?: return null
+        val item = videos.getOrNull(index) ?: return null
+        if (item.type != MediaType.VIDEO) return null
+        val uri = item.uri
         return slots.firstOrNull { it.uri == uri }?.player
     }
 

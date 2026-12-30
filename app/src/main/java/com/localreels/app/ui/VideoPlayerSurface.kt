@@ -56,7 +56,8 @@ import coil3.request.ImageRequest
 import coil3.video.VideoFrameDecoder
 import coil3.video.videoFrameMillis
 import com.localreels.app.R
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -77,12 +78,15 @@ fun rememberThumbnailLoader(): ImageLoader {
  * First-frame thumbnail request. The explicit cache key makes a prefetch (sized to the screen) and the on-screen
  * [AsyncImage] share one cache entry. Pass [width] and [height] only for prefetching.
  */
-internal fun thumbnailRequest(context: Context, video: LocalVideo, width: Int = 0, height: Int = 0): ImageRequest =
+internal fun thumbnailRequest(context: Context, video: MediaItem, width: Int = 0, height: Int = 0): ImageRequest =
     ImageRequest.Builder(context)
-        .data(video.uri)
-        .memoryCacheKey("thumb:${video.id}")
-        .videoFrameMillis(0L)
-        .apply { if (width > 0 && height > 0) size(width, height) }
+        // Videos: first frame. Photos: the image itself. Audio: embedded album art (null when there is none).
+        .data(if (video.type == MediaType.AUDIO) video.albumArtUri else video.uri)
+        .memoryCacheKey("thumb:${video.key}") // ids repeat across media types, URIs don't
+        .apply {
+            if (video.type == MediaType.VIDEO) videoFrameMillis(0L)
+            if (width > 0 && height > 0) size(width, height)
+        }
         .build()
 
 /**
@@ -94,7 +98,7 @@ internal fun thumbnailRequest(context: Context, video: LocalVideo, width: Int = 
  */
 @Composable
 fun VideoPlayerSurface(
-    video: LocalVideo,
+    video: MediaItem,
     player: ExoPlayer?,
     isCurrent: Boolean,
     isUserPaused: Boolean,
@@ -228,7 +232,7 @@ fun VideoPlayerSurface(
         }
 
         AsyncImage(
-            model = remember(video.id) { thumbnailRequest(context, video) },
+            model = remember(video.key) { thumbnailRequest(context, video) },
             contentDescription = null,
             imageLoader = thumbnailLoader,
             contentScale = ContentScale.Fit,

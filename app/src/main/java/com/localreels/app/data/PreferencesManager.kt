@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.localreels.app.model.MediaFilter
 import com.localreels.app.model.PlaybackMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -33,6 +34,7 @@ class PreferencesManager(context: Context) {
         val PLAYBACK_MODE = stringPreferencesKey("playback_mode")
         val SEEK_STEP_SECONDS = intPreferencesKey("seek_step_seconds")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val MEDIA_FILTER = stringPreferencesKey("media_filter")
         val PINNED_FOLDERS = stringPreferencesKey("pinned_folders") // ordered, '\n'-separated
         val FAVORITE_URIS = stringSetPreferencesKey("favorite_uris")
         val TRASHED_URIS = stringSetPreferencesKey("trashed_uris")
@@ -102,6 +104,15 @@ class PreferencesManager(context: Context) {
     suspend fun setPlaybackSpeed(speed: Float) {
         if (speed !in SPEEDS) return
         store.edit { it[Keys.PLAYBACK_SPEED] = speed }
+    }
+
+    // ---- Media filter. Defaults to VIDEO so an upgraded install keeps showing exactly what it showed before ----
+    val mediaFilter: Flow<MediaFilter> = data.map { prefs ->
+        prefs[Keys.MEDIA_FILTER]?.let { name -> MediaFilter.entries.firstOrNull { it.name == name } } ?: MediaFilter.VIDEO
+    }.distinctUntilChanged()
+
+    suspend fun setMediaFilter(filter: MediaFilter) {
+        store.edit { it[Keys.MEDIA_FILTER] = filter.name }
     }
 
     // ---- Pinned destination folders (max 3, order preserved) ----

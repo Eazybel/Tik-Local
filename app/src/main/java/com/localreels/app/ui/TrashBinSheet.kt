@@ -42,7 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 
 private val SheetBg = Color.Black
 private val RowBg = Color(0xFF1C1C1E)
@@ -53,9 +54,9 @@ private val Muted = Color.White.copy(alpha = 0.55f)
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TrashBinSheet(
-    trashedVideos: List<LocalVideo>,
+    trashedVideos: List<MediaItem>,
     thumbnailLoader: ImageLoader,
-    onRestore: (LocalVideo) -> Unit,
+    onRestore: (MediaItem) -> Unit,
     onEmptyTrash: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -137,12 +138,12 @@ fun TrashBinSheet(
 }
 
 @Composable
-private fun TrashRow(video: LocalVideo, loader: ImageLoader, onRestore: () -> Unit) {
+private fun TrashRow(video: MediaItem, loader: ImageLoader, onRestore: () -> Unit) {
     val context = LocalContext.current
     val density = LocalDensity.current
     val widthPx = with(density) { 56.dp.roundToPx() }
     val heightPx = with(density) { 80.dp.roundToPx() }
-    val request = remember(video.id, widthPx, heightPx) { thumbnailRequest(context, video, widthPx, heightPx) }
+    val request = remember(video.key, widthPx, heightPx) { thumbnailRequest(context, video, widthPx, heightPx) }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
@@ -166,7 +167,15 @@ private fun TrashRow(video: LocalVideo, loader: ImageLoader, onRestore: () -> Un
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.Medium,
             )
-            Text(formatDuration(video.durationMs), color = Muted, fontSize = 12.sp)
+            Text(
+                text = when (video.type) {
+                    MediaType.PHOTO -> "Photo"
+                    MediaType.AUDIO -> "Audio \u2022 ${formatDuration(video.durationMs)}"
+                    MediaType.VIDEO -> formatDuration(video.durationMs)
+                },
+                color = Muted,
+                fontSize = 12.sp,
+            )
         }
         TextButton(onClick = onRestore) { Text("Restore", color = Accent) }
     }

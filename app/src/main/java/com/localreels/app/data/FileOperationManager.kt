@@ -8,7 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaItem
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -48,7 +48,7 @@ class FileOperationManager(
      */
     suspend fun moveVideoToFolder(
         context: Context,
-        video: LocalVideo,
+        video: MediaItem,
         targetRelativePath: String,
     ): Result<Uri> = withContext(dispatcher) {
         try {
@@ -77,7 +77,7 @@ class FileOperationManager(
     private suspend fun moveViaMediaStore(
         context: Context,
         resolver: ContentResolver,
-        video: LocalVideo,
+        video: MediaItem,
         target: String,
         finalName: String,
     ): Uri {
@@ -91,7 +91,7 @@ class FileOperationManager(
         } catch (e: SecurityException) {
             // Not our file and no write grant: only direct file access can still do it.
             if (!hasAllFilesAccess()) {
-                throw StorageAccessException("Allow \"All files access\" in settings to move videos")
+                throw StorageAccessException("Allow \"All files access\" in settings to move files")
             }
             moveViaFile(context, resolver, video, File(storageRoot, target), finalName)
         }
@@ -100,11 +100,11 @@ class FileOperationManager(
     private suspend fun moveViaFile(
         context: Context,
         resolver: ContentResolver,
-        video: LocalVideo,
+        video: MediaItem,
         targetDir: File,
         finalName: String,
     ): Uri {
-        val source = File(queryPath(resolver, video.uri) ?: throw FileNotFoundException("Video no longer exists"))
+        val source = File(queryPath(resolver, video.uri) ?: throw FileNotFoundException("File no longer exists"))
         if (!targetDir.isDirectory && !targetDir.mkdirs()) throw IOException("Could not create destination folder")
         val destination = File(targetDir, finalName)
         if (!source.renameTo(destination)) throw IOException("Could not move the file")
@@ -130,12 +130,12 @@ class FileOperationManager(
     // ---------------------------------------------------------------- trash
 
     /** Hides [video] by adding it to the in-app trash. Instant; the file is untouched. */
-    suspend fun softDeleteVideo(video: LocalVideo) = withContext(dispatcher) {
+    suspend fun softDeleteVideo(video: MediaItem) = withContext(dispatcher) {
         prefs.moveToTrash(video.uri.toString())
     }
 
     /** Undoes [softDeleteVideo], and re-applies the favorite flag that trashing cleared. */
-    suspend fun restoreVideo(video: LocalVideo) = withContext(dispatcher) {
+    suspend fun restoreVideo(video: MediaItem) = withContext(dispatcher) {
         val key = video.uri.toString()
         prefs.restoreFromTrash(key)
         if (video.isFavorite && key !in prefs.favoriteUris.first()) prefs.toggleFavorite(key)
@@ -145,9 +145,9 @@ class FileOperationManager(
      * Permanently deletes [videos] from storage and clears them from the trash list.
      * @return the videos that were really deleted (or were already gone); the rest stay in the trash.
      */
-    suspend fun purgeTrash(context: Context, videos: List<LocalVideo>): List<LocalVideo> = withContext(dispatcher) {
+    suspend fun purgeTrash(context: Context, videos: List<MediaItem>): List<MediaItem> = withContext(dispatcher) {
         val resolver = context.applicationContext.contentResolver
-        val purged = ArrayList<LocalVideo>(videos.size)
+        val purged = ArrayList<MediaItem>(videos.size)
         for (video in videos) {
             currentCoroutineContext().ensureActive()
             if (deletePermanently(context, resolver, video.uri)) purged += video

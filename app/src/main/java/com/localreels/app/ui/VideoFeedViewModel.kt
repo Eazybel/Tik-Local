@@ -10,7 +10,9 @@ import com.localreels.app.data.PreferencesManager
 import com.localreels.app.data.StorageAccessException
 import com.localreels.app.data.VideoRepository
 import com.localreels.app.model.FolderItem
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaFilter
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 import com.localreels.app.model.PlaybackMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,11 +36,13 @@ data class ScrollRequest(val id: Long, val uri: String)
 @Immutable
 data class FeedUiState(
     /** What the pager shows: the selected folder, minus trashed and just-moved videos, newest first. */
-    val videos: List<LocalVideo> = emptyList(),
-    val trashedVideos: List<LocalVideo> = emptyList(),
+    val videos: List<MediaItem> = emptyList(),
+    val trashedVideos: List<MediaItem> = emptyList(),
     val folders: List<FolderItem> = emptyList(),
     /** Relative path of the selected folder, or null for all folders. */
     val selectedFolder: String? = null,
+    /** Which media types the feed shows. [videos] holds items of that filter (photos and audio included). */
+    val mediaFilter: MediaFilter = MediaFilter.VIDEO,
     /** Most recent move destinations, newest first, at most 3. */
     val pinnedFolders: List<String> = emptyList(),
     val isMuted: Boolean = false,
@@ -72,7 +76,10 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
     val uiState: StateFlow<FeedUiState> = _uiState.asStateFlow()
 
     // Source of truth for the UI. Persistence is write-behind.
-    private var allVideos: List<LocalVideo> = emptyList()
+    private var allVideos: List<MediaItem> = emptyList()
+
+    /** The media types [allVideos] was queried for; photos and audio are only loaded once a filter needs them. */
+    private var loadedTypes: Set<MediaType> = emptySet()
     private var trashedUris: Set<String> = emptySet()
     private var favoriteUris: Set<String> = emptySet()
 
@@ -83,7 +90,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
     private val movedOut = HashSet<String>()
 
     /** Recently deleted videos (with their favorite flag at delete time) for undo. */
-    private val deleteHistory = ArrayDeque<LocalVideo>()
+    private val deleteHistory = ArrayDeque<MediaItem>()
 
     private var snackbarCounter = 0L
 
@@ -116,7 +123,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---------------------------------------------------------------- actions
 
-    fun deleteVideo(video: LocalVideo) {
+    fun deleteVideo(video: MediaItem) {
         val key = video.uri.toString()
         if (key in trashedUris) return
         trashedUris = trashedUris + key
@@ -124,7 +131,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         deleteHistory.addLast(video)
         while (deleteHistory.size > MAX_UNDO) deleteHistory.removeFirst()
         publishVideos()
-        showSnackbar("Video deleted", canUndo = true)
+        showSnackbar("Deleted", canUndo = true)
         enqueue { fileOps.softDeleteVideo(video) }
     }
 
@@ -134,15 +141,15 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(snackbarMessage = null) }
     }
 
-    fun restoreFromTrash(video: LocalVideo) {
+    fun restoreFromTrash(video: MediaItem) {
         // The trash list entry lost its favorite flag; the history entry still has it.
         val original = deleteHistory.firstOrNull { it.uri == video.uri } ?: video
         deleteHistory.removeAll { it.uri == video.uri }
         restore(original)
-        showSnackbar("Video restored")
+        showSnackbar("Restored")
     }
 
-    fun moveVideo(video: LocalVideo, targetRelativePath: String) {
+    fun moveVideo(video: MediaItem, targetRelativePath: String) {
         val target = FileOperationManager.normalizeRelativePath(targetRelativePath)
         if (target.isEmpty()) {
             showSnackbar("Invalid destination folder")
@@ -177,7 +184,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun toggleFavorite(video: LocalVideo) {
+    fun toggleFavorite(video: MediaItem) {
         val key = video.uri.toString()
         favoriteUris = if (key in favoriteUris) favoriteUris - key else favoriteUris + key
         publishVideos()
@@ -223,6 +230,22 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update { it.copy(isSpeed2x = active) }
     }
 
+    /** Switches the media filter. The folder selection and playback mode carry over; shuffle is redrawn. */
+    fun selectMediaFilter(filter: MediaFilter) {
+        if (filter == _uiState.value.mediaFilter) return
+        movedOut.clear()
+        needsShuffle = true
+        shuffleAnchor = null
+        _uiState.update { it.copy(mediaFilter = filter) }
+        enqueue { prefs.setMediaFilter(filter) }
+        if (loadedTypes.containsAll(filter.types)) {
+            resetFolderIfEmpty()
+            publishVideos()
+        } else {
+            viewModelScope.launch { reloadVideos() } // query only the newly needed types
+        }
+    }
+
     /** [relativePath] = null shows all folders. */
     fun selectFolder(relativePath: String?) {
         if (relativePath == _uiState.value.selectedFolder) return
@@ -248,9 +271,9 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
             val failed = targets.size - purged.size
             showSnackbar(
                 when {
-                    failed == 0 -> "Permanently deleted ${purged.size} video(s)"
+                    failed == 0 -> "Permanently deleted ${purged.size} item(s)"
                     purged.isEmpty() -> "Couldn't delete the videos. Allow \"All files access\" in settings."
-                    else -> "Deleted ${purged.size} video(s), $failed couldn't be deleted"
+                    else -> "Deleted ${purged.size} item(s), $failed couldn't be deleted"
                 }
             )
         }
@@ -280,7 +303,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
 
     // ---------------------------------------------------------------- internals
 
-    private fun restore(video: LocalVideo) {
+    private fun restore(video: MediaItem) {
         val key = video.uri.toString()
         trashedUris = trashedUris - key
         if (video.isFavorite) favoriteUris = favoriteUris + key
@@ -292,6 +315,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         trashedUris = prefs.trashedUris.first()
         favoriteUris = prefs.favoriteUris.first()
         val selectedFolder = prefs.selectedFolder.first()
+        val filter = prefs.mediaFilter.first()
         val pinned = prefs.pinnedFolders.first()
         val muted = prefs.isMuted.first()
         val mode = prefs.playbackMode.first()
@@ -300,6 +324,7 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
         _uiState.update {
             it.copy(
                 selectedFolder = selectedFolder,
+                mediaFilter = filter,
                 pinnedFolders = pinned,
                 isMuted = muted,
                 playbackMode = mode,
@@ -313,34 +338,50 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun reloadVideos() {
-        val loaded = try {
-            repository.getVideos(null)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not query videos", e) // e.g. permission not granted yet: keep what we have
-            null
-        }
-        if (loaded != null) {
-            allVideos = loaded
-            // An empty result may just mean access was revoked, so never prune on it.
-            if (loaded.isNotEmpty()) {
-                pruneStaleTrash(loaded)
-                val selected = _uiState.value.selectedFolder
-                if (selected != null && loaded.none { it.relativePath == selected }) {
-                    _uiState.update { it.copy(selectedFolder = null) }
-                    enqueue { prefs.setSelectedFolder(null) }
+        while (true) {
+            val types = _uiState.value.mediaFilter.types
+            val loaded = try {
+                repository.getMedia(types)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not query media", e) // e.g. permission not granted yet: keep what we have
+                null
+            }
+            if (loaded != null) {
+                allVideos = loaded
+                loadedTypes = types
+                // An empty result may just mean access was revoked, so never prune on it.
+                if (loaded.isNotEmpty()) {
+                    pruneStaleTrash(loaded)
+                    resetFolderIfEmpty()
                 }
             }
+            publishVideos()
+            // The filter may have changed to a type that wasn't in this query: go again, once it is covered.
+            if (loaded == null || loadedTypes.containsAll(_uiState.value.mediaFilter.types)) break
         }
-        publishVideos()
     }
 
-    /** Forgets trashed videos that were deleted outside the app. */
-    private fun pruneStaleTrash(loaded: List<LocalVideo>) {
+    /** Falls back to "all folders" when the selected folder holds nothing for the active filter. */
+    private fun resetFolderIfEmpty() {
+        val state = _uiState.value
+        val selected = state.selectedFolder ?: return
+        if (allVideos.none { state.mediaFilter.matches(it.type) && it.relativePath == selected }) {
+            _uiState.update { it.copy(selectedFolder = null) }
+            enqueue { prefs.setSelectedFolder(null) }
+        }
+    }
+
+    /**
+     * Forgets trashed items that were deleted outside the app. Only items of the types in [loaded]'s query are
+     * judged: a trashed photo must not look "deleted" just because photos weren't queried.
+     */
+    private fun pruneStaleTrash(loaded: List<MediaItem>) {
         val existing = HashSet<String>(loaded.size * 2)
-        loaded.forEach { existing += it.uri.toString() }
-        val stale = trashedUris.filterNot { it in existing }
+        loaded.forEach { existing += it.key }
+        val prefixes = loadedTypes.map { VideoRepository.collectionUri(it).toString() + "/" }
+        val stale = trashedUris.filter { uri -> uri !in existing && prefixes.any { uri.startsWith(it) } }
         if (stale.isEmpty()) return
         trashedUris = trashedUris - stale.toSet()
         enqueue { prefs.removeFromTrash(stale) }
@@ -349,11 +390,13 @@ class VideoFeedViewModel(application: Application) : AndroidViewModel(applicatio
     /** Rebuilds the list-derived parts of the UI state from the in-memory mirrors. */
     private fun publishVideos(scrollTo: String? = null) {
         val selected = _uiState.value.selectedFolder
-        val library = ArrayList<LocalVideo>(allVideos.size)
-        val trashed = ArrayList<LocalVideo>()
-        val feed = ArrayList<LocalVideo>(allVideos.size)
+        val library = ArrayList<MediaItem>(allVideos.size)
+        val trashed = ArrayList<MediaItem>()
+        val feed = ArrayList<MediaItem>(allVideos.size)
 
+        val filter = _uiState.value.mediaFilter
         for (video in allVideos) {
+            if (!filter.matches(video.type)) continue
             val key = video.uri.toString()
             val isFavorite = key in favoriteUris
             // Reuse the same instance when nothing changed so Compose can skip unchanged items.

@@ -1,6 +1,8 @@
 package com.localreels.app.ui
 
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,7 +46,9 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaFilter
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 import com.localreels.app.player.ExoPlayerPool
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -77,7 +81,7 @@ fun VideoFeedScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     // The video the folder picker is open for, captured at tap time so a later page change can't retarget it.
-    var pickerVideo by remember { mutableStateOf<LocalVideo?>(null) }
+    var pickerVideo by remember { mutableStateOf<MediaItem?>(null) }
     var showTrash by remember { mutableStateOf(false) }
 
     // ViewModel messages -> snackbar. A newer message cancels this one; "Undo" restores the last delete.
@@ -98,6 +102,17 @@ fun VideoFeedScreen(
         onDispose { view.keepScreenOn = false }
     }
 
+    val context = LocalContext.current
+    // Installs upgraded from video-only have just the video permission: picking Photo or Audio asks for the rest.
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        viewModel.refresh()
+    }
+    val onSelectMediaFilter: (MediaFilter) -> Unit = { filter ->
+        val missing = context.missingPermissionsFor(filter)
+        if (missing.isNotEmpty()) permissionLauncher.launch(missing)
+        viewModel.selectMediaFilter(filter)
+    }
+
     // Persisted settings flow into the pool (it also applies them to players it creates later).
     LaunchedEffect(exoPlayerPool, state.isMuted) { exoPlayerPool.setMuted(state.isMuted) }
     LaunchedEffect(exoPlayerPool, state.isLooping) { exoPlayerPool.setLooping(state.isLooping) }
@@ -106,7 +121,7 @@ fun VideoFeedScreen(
         when {
             state.isLoading -> Unit
             state.videos.isEmpty() -> Text(
-                text = "No videos found",
+                text = "No ${state.mediaFilter.label.lowercase()} found",
                 color = Color.White.copy(alpha = 0.7f),
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -127,6 +142,7 @@ fun VideoFeedScreen(
                 onRestoreUi = viewModel::toggleHideUi,
                 onSaveResume = viewModel::saveResumePosition,
                 selectedFolder = state.selectedFolder,
+                mediaFilter = state.mediaFilter,
                 seekStep = seekStep,
                 scrollRequest = state.scrollRequest,
                 onScrollRequestConsumed = viewModel::consumeScrollRequest,
@@ -142,12 +158,14 @@ fun VideoFeedScreen(
                         player = player,
                         folders = state.folders,
                         selectedFolder = state.selectedFolder,
+                        mediaFilter = state.mediaFilter,
                         pinnedFolders = state.pinnedFolders,
                         trashedCount = state.trashedVideos.size,
                         isMuted = state.isMuted,
                         playbackMode = state.playbackMode,
                         isUiHidden = state.isUiHidden,
                         onSelectFolder = viewModel::selectFolder,
+                        onSelectMediaFilter = onSelectMediaFilter,
                         onToggleFavorite = viewModel::toggleFavorite,
                         onOpenFolderPicker = { pickerVideo = video },
                         onDelete = viewModel::deleteVideo,
@@ -204,7 +222,7 @@ fun VideoFeedScreen(
 
 @Composable
 private fun FeedPager(
-    videos: List<LocalVideo>,
+    videos: List<MediaItem>,
     isUiHidden: Boolean,
     isSpeed2x: Boolean,
     isLooping: Boolean,
@@ -217,6 +235,7 @@ private fun FeedPager(
     onRestoreUi: () -> Unit,
     onSaveResume: (videoUri: String, positionMs: Long) -> Unit,
     selectedFolder: String?,
+    mediaFilter: MediaFilter,
     seekStep: SeekStepController,
     scrollRequest: ScrollRequest?,
     onScrollRequestConsumed: (Long) -> Unit,
@@ -238,6 +257,15 @@ private fun FeedPager(
     LaunchedEffect(selectedFolder) {
         if (selectedFolder != shownFolder) {
             shownFolder = selectedFolder
+            pagerState.scrollToPage(0)
+        }
+    }
+
+    // Switching the media filter also starts at the top.
+    var shownFilter by remember { mutableStateOf(mediaFilter) }
+    LaunchedEffect(mediaFilter) {
+        if (mediaFilter != shownFilter) {
+            shownFilter = mediaFilter
             pagerState.scrollToPage(0)
         }
     }
@@ -338,14 +366,23 @@ private fun FeedPager(
         VerticalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize().background(Color.Black),
-            key = { index -> videos[index].id },
+            key = { index -> videos[index].key }, // not id: ids repeat across media types
             beyondViewportPageCount = 0,
             flingBehavior = PagerDefaults.flingBehavior(
                 state = pagerState,
-                pagerSnapDistance = PagerSnapDistance.atMost(1) // one page per swipe,
+                pagerSnapDistance = PagerSnapDistance.atMost(1), // one page per swipe
             ),
         ) { page ->
             val video = videos[page]
+            if (video.type != MediaType.VIDEO) {
+                MediaPlaceholderPage(
+                    item = video,
+                    isUiHidden = isUiHidden,
+                    thumbnailLoader = thumbnailLoader,
+                    onRestoreUi = onRestoreUi,
+                )
+                return@VerticalPager
+            }
             // URI lookup + revision: the right player is found even before prepareWindow reruns after a delete.
             val player = remember(revision, video.uri, isFastFling) {
                 if (isFastFling) null else pool.getPlayerForUri(video.uri)

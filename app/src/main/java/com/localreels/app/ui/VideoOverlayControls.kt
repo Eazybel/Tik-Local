@@ -82,7 +82,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.ExoPlayer
 import com.localreels.app.model.FolderItem
-import com.localreels.app.model.LocalVideo
+import com.localreels.app.model.MediaFilter
+import com.localreels.app.model.MediaItem
+import com.localreels.app.model.MediaType
 import com.localreels.app.model.PlaybackMode
 
 /** Fixed heights the overlay and the snackbar slot are laid out against. */
@@ -107,23 +109,25 @@ private val MenuBg = Color(0xFF1C1C1E)
  */
 @Composable
 fun VideoOverlayControls(
-    video: LocalVideo?,
+    video: MediaItem?,
     player: ExoPlayer?,
     folders: List<FolderItem>,
     selectedFolder: String?,
+    mediaFilter: MediaFilter,
     pinnedFolders: List<String>,
     trashedCount: Int,
     isMuted: Boolean,
     playbackMode: PlaybackMode,
     isUiHidden: Boolean,
     onSelectFolder: (String?) -> Unit,
-    onToggleFavorite: (LocalVideo) -> Unit,
+    onSelectMediaFilter: (MediaFilter) -> Unit,
+    onToggleFavorite: (MediaItem) -> Unit,
     onOpenFolderPicker: () -> Unit,
-    onDelete: (LocalVideo) -> Unit,
+    onDelete: (MediaItem) -> Unit,
     onToggleMute: () -> Unit,
     onCyclePlaybackMode: () -> Unit,
     onToggleHideUi: () -> Unit,
-    onMoveToFolder: (LocalVideo, String) -> Unit,
+    onMoveToFolder: (MediaItem, String) -> Unit,
     onOpenTrash: () -> Unit,
     playbackSpeed: PlaybackSpeedController,
     modifier: Modifier = Modifier,
@@ -147,6 +151,8 @@ fun VideoOverlayControls(
                 video = video,
                 folders = folders,
                 selectedFolder = selectedFolder,
+                mediaFilter = mediaFilter,
+                onSelectMediaFilter = onSelectMediaFilter,
                 trashedCount = trashedCount,
                 enabled = interactive,
                 onSelectFolder = onSelectFolder,
@@ -217,9 +223,11 @@ private fun BoxScope.Scrims() {
 
 @Composable
 private fun BoxScope.TopBar(
-    video: LocalVideo?,
+    video: MediaItem?,
     folders: List<FolderItem>,
     selectedFolder: String?,
+    mediaFilter: MediaFilter,
+    onSelectMediaFilter: (MediaFilter) -> Unit,
     trashedCount: Int,
     enabled: Boolean,
     onSelectFolder: (String?) -> Unit,
@@ -239,6 +247,8 @@ private fun BoxScope.TopBar(
                 enabled = enabled,
                 onSelect = onSelectFolder,
             )
+            Spacer(Modifier.size(8.dp))
+            MediaFilterPill(filter = mediaFilter, enabled = enabled, onSelect = onSelectMediaFilter)
             Spacer(Modifier.weight(1f))
             OverlayIconButton(
                 icon = Icons.Outlined.RestoreFromTrash,
@@ -267,7 +277,7 @@ private fun BoxScope.TopBar(
                         .padding(start = 4.dp),
                 )
                 Spacer(Modifier.size(8.dp))
-                GlassPill(Modifier.height(24.dp)) {
+                if (video.durationMs > 0L || video.type == MediaType.VIDEO) GlassPill(Modifier.height(24.dp)) {
                     Text(
                         text = formatDuration(video.durationMs),
                         style = TextStyle(
@@ -279,7 +289,7 @@ private fun BoxScope.TopBar(
                         modifier = Modifier.padding(horizontal = 8.dp),
                     )
                 }
-                val info = remember(video.id) { fileInfo(video) }
+                val info = remember(video.key) { fileInfo(video) }
                 if (info.isNotEmpty()) {
                     Spacer(Modifier.size(6.dp))
                     GlassPill(Modifier.height(24.dp)) {
@@ -327,7 +337,7 @@ private fun FolderFilterPill(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
-                    .widthIn(max = 180.dp)
+                    .widthIn(max = 140.dp)
                     .padding(start = 14.dp),
             )
             Icon(
@@ -369,6 +379,60 @@ private fun FolderFilterPill(
     }
 }
 
+/** Compact "Video v" pill; opens All / Video / Photo / Audio. */
+@Composable
+private fun MediaFilterPill(filter: MediaFilter, enabled: Boolean, onSelect: (MediaFilter) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        GlassPill(
+            modifier = Modifier.height(36.dp),
+            onClick = { expanded = true },
+            enabled = enabled,
+        ) {
+            Text(
+                text = filter.label,
+                color = if (filter == MediaFilter.VIDEO) Color.White else Accent,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.padding(start = 12.dp),
+            )
+            Icon(
+                imageVector = Icons.Filled.ArrowDropDown,
+                contentDescription = "Media type",
+                tint = Color.White,
+                modifier = Modifier
+                    .padding(end = 4.dp)
+                    .size(22.dp),
+            )
+        }
+        DropdownMenu(
+            expanded = expanded && enabled,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(16.dp),
+            containerColor = MenuBg,
+            border = BorderStroke(0.5.dp, ControlBorder),
+        ) {
+            MediaFilter.entries.forEach { option ->
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = option.label,
+                            color = if (option == filter) Accent else Color.White,
+                            fontWeight = if (option == filter) FontWeight.SemiBold else FontWeight.Normal,
+                            modifier = Modifier.widthIn(min = 96.dp),
+                        )
+                    },
+                    onClick = {
+                        expanded = false
+                        onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun FolderMenuItem(name: String, count: Int, selected: Boolean, onClick: () -> Unit) {
     DropdownMenuItem(
@@ -394,19 +458,19 @@ private fun FolderMenuItem(name: String, count: Int, selected: Boolean, onClick:
 
 @Composable
 private fun BoxScope.BottomStack(
-    video: LocalVideo?,
+    video: MediaItem?,
     player: ExoPlayer?,
     pinnedFolders: List<String>,
     isMuted: Boolean,
     playbackMode: PlaybackMode,
     enabled: Boolean,
-    onToggleFavorite: (LocalVideo) -> Unit,
+    onToggleFavorite: (MediaItem) -> Unit,
     onOpenFolderPicker: () -> Unit,
-    onDelete: (LocalVideo) -> Unit,
+    onDelete: (MediaItem) -> Unit,
     onToggleMute: () -> Unit,
     onCyclePlaybackMode: () -> Unit,
     onToggleHideUi: () -> Unit,
-    onMoveToFolder: (LocalVideo, String) -> Unit,
+    onMoveToFolder: (MediaItem, String) -> Unit,
     playbackSpeed: PlaybackSpeedController,
 ) {
     val haptics = LocalHapticFeedback.current
@@ -418,7 +482,7 @@ private fun BoxScope.BottomStack(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 FavoriteButton(
-                    videoId = video?.id ?: -1L,
+                    videoKey = video?.key.orEmpty(),
                     isFavorite = video?.isFavorite == true,
                     enabled = enabled && video != null,
                     onClick = { video?.let(onToggleFavorite) },
@@ -484,13 +548,18 @@ private fun BoxScope.BottomStack(
             },
         )
 
-        IsolatedSeekBar(
-            player = player,
-            videoId = video?.id ?: -1L,
-            fallbackDurationMs = video?.durationMs ?: 0L,
-            active = enabled,
-            playbackSpeed = playbackSpeed,
-        )
+        if (video == null || video.type == MediaType.VIDEO) {
+            IsolatedSeekBar(
+                player = player,
+                videoKey = video?.key.orEmpty(),
+                fallbackDurationMs = video?.durationMs ?: 0L,
+                active = enabled,
+                playbackSpeed = playbackSpeed,
+            )
+        } else {
+            // Photos and audio have no scrubber yet (Day 9); keep the layout height identical.
+            Spacer(Modifier.navigationBarsPadding().height(OverlayMetrics.SeekBarHeight))
+        }
     }
 }
 
@@ -546,13 +615,13 @@ private fun QuickSortRow(
 // ---------------------------------------------------------------------------------------------- building blocks
 
 @Composable
-private fun FavoriteButton(videoId: Long, isFavorite: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun FavoriteButton(videoKey: String, isFavorite: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val pop = remember { Animatable(1f) }
-    var last by remember { mutableStateOf(videoId to isFavorite) }
-    LaunchedEffect(videoId, isFavorite) {
+    var last by remember { mutableStateOf(videoKey to isFavorite) }
+    LaunchedEffect(videoKey, isFavorite) {
         // Pop only when this same video just became a favorite, not when paging to one that already is.
-        val becameFavorite = last.first == videoId && !last.second && isFavorite
-        last = videoId to isFavorite
+        val becameFavorite = last.first == videoKey && !last.second && isFavorite
+        last = videoKey to isFavorite
         if (becameFavorite) {
             pop.animateTo(1.35f, tween(90))
             pop.animateTo(1f, spring(dampingRatio = Spring.DampingRatioMediumBouncy))
@@ -694,10 +763,11 @@ private fun cleanTitle(name: String): String {
 private fun folderLabel(relativePath: String): String = relativePath.trimEnd('/').substringAfterLast('/')
 
 /** "1080p \u2022 14 MB" from the MediaStore index; either part is dropped when unknown. */
-private fun fileInfo(video: LocalVideo): String {
+private fun fileInfo(video: MediaItem): String {
     val short = minOf(video.width, video.height)
     val resolution = when {
-        short <= 0 -> null
+        video.type == MediaType.AUDIO || short <= 0 -> null
+        video.type == MediaType.PHOTO -> "${video.width}\u00D7${video.height}"
         short >= 2160 -> "4K"
         short >= 1440 -> "1440p"
         short >= 1080 -> "1080p"
