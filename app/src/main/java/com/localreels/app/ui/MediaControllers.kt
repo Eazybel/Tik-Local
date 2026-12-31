@@ -259,7 +259,6 @@ fun EdgeLevelIndicator(controller: EdgeLevelsController, modifier: Modifier = Mo
 }
 
 /** PlayerView resize mode for the current choice. */
-@OptIn(androidx.media3.common.util.UnstableApi::class)
 internal fun DisplayModeController.resizeMode(): Int = when (mode) {
     DisplayMode.FIT -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
     DisplayMode.CROP -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
