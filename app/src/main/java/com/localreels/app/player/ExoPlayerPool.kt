@@ -34,7 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 @OptIn(UnstableApi::class)
 class ExoPlayerPool(context: Context) {
 
-    private class Slot(val player: ExoPlayer, var uri: Uri? = null)
+    private class Slot(val player: ExoPlayer, var uri: Uri? = null, var isVideo: Boolean = true)
 
     private val appContext = context.applicationContext
     private val slots = ArrayList<Slot>(MAX_PLAYERS)
@@ -55,6 +55,11 @@ class ExoPlayerPool(context: Context) {
     /** Increments whenever the index-to-player assignment may have changed. */
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
+    private val _keepAwake = MutableStateFlow(false)
+
+    /** True while the current item is a video that is actually playing: the screen should not dim then. */
+    val keepAwake: StateFlow<Boolean> = _keepAwake.asStateFlow()
+
     /**
      * Plays [currentIndex] (`playWhenReady = true`), pre-prepares the previous and next videos paused at frame 0,
      * and stops any player whose video is outside that window.
@@ -71,16 +76,17 @@ class ExoPlayerPool(context: Context) {
             this.currentIndex = -1
             currentSlot = null
             slots.forEach { clear(it) }
+            updateKeepAwake()
             bumpRevision()
             return
         }
         this.currentIndex = currentIndex
         currentSlot = null
 
-        // Photos and audio never get a player. When the current item is one of them, only the neighbouring
-        // videos stay prepared (paused) and nothing plays.
+        // Photos never get a player. Audio shares the same capped pool but is never attached to a surface. When
+        // the current item is a photo, only the neighbouring videos/audio stay prepared (paused); nothing plays.
         val wantedIndices = (currentIndex - 1..currentIndex + 1)
-            .filter { it in videos.indices && videos[it].type == MediaType.VIDEO }
+            .filter { it in videos.indices && videos[it].type != MediaType.PHOTO }
         val wantedUris = wantedIndices.map { videos[it].uri }
 
         // 1. Stop players whose video left the window.
@@ -99,6 +105,7 @@ class ExoPlayerPool(context: Context) {
             if (slot == null) {
                 slot = slots.firstOrNull { it.uri == null } ?: createSlot()
                 slot.uri = uri
+                slot.isVideo = videos[index].type == MediaType.VIDEO
                 slot.player.setMediaItem(MediaItem.fromUri(uri), if (isCurrent) startPositionMs else 0L)
                 slot.player.prepare()
             } else {
@@ -115,6 +122,7 @@ class ExoPlayerPool(context: Context) {
                 if (!isFresh && slot.player.currentPosition != 0L) slot.player.seekTo(0L)
             }
         }
+        updateKeepAwake()
         bumpRevision()
     }
 
@@ -122,7 +130,7 @@ class ExoPlayerPool(context: Context) {
     fun getPlayerForIndex(index: Int): ExoPlayer? {
         if (index !in (currentIndex - 1)..(currentIndex + 1)) return null
         val item = videos.getOrNull(index) ?: return null
-        if (item.type != MediaType.VIDEO) return null
+        if (item.type == MediaType.PHOTO) return null
         val uri = item.uri
         return slots.firstOrNull { it.uri == uri }?.player
     }
@@ -153,11 +161,13 @@ class ExoPlayerPool(context: Context) {
     /** Pauses everything, e.g. when the app goes to the background. */
     fun pauseAll() {
         slots.forEach { it.player.playWhenReady = false }
+        updateKeepAwake()
     }
 
     /** Resumes the current video, e.g. when the app returns to the foreground. */
     fun resumeCurrent() {
         currentSlot?.player?.playWhenReady = true
+        updateKeepAwake()
     }
 
     /** Releases every player. The pool can be reused afterwards; [prepareWindow] creates new ones on demand. */
@@ -166,6 +176,7 @@ class ExoPlayerPool(context: Context) {
         slots.forEach { it.player.release() }
         slots.clear()
         currentSlot = null
+        _keepAwake.value = false
         currentIndex = -1
         videos = emptyList()
         bumpRevision()
@@ -204,6 +215,10 @@ class ExoPlayerPool(context: Context) {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED && slot === currentSlot) onVideoEnded?.invoke()
             }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (slot === currentSlot) updateKeepAwake()
+            }
         })
         slots += slot
         return slot
@@ -216,6 +231,11 @@ class ExoPlayerPool(context: Context) {
         slot.player.clearMediaItems()
         slot.uri = null
         if (currentSlot === slot) currentSlot = null
+    }
+
+    private fun updateKeepAwake() {
+        val slot = currentSlot
+        _keepAwake.value = slot != null && slot.isVideo && slot.player.isPlaying
     }
 
     private fun repeatMode() = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF

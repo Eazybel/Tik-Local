@@ -78,3 +78,12 @@ enum class PlaybackMode {
 
     fun next(): PlaybackMode = entries[(ordinal + 1) % entries.size]
 }
+
+/** How video and photos are fitted to the screen. */
+enum class DisplayMode {
+    FIT,
+    CROP,
+    FILL;
+
+    fun next(): DisplayMode = entries[(ordinal + 1) % entries.size]
+}

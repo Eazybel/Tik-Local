@@ -1,34 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Rounded play glyph with a cyan / magenta split. Everything sits inside the 66dp adaptive safe zone. -->
+<!-- Loopa: one continuous loop (video, photo and audio flowing together) with a play mark at the crossing.
+     Everything stays inside the 66dp adaptive safe zone (x 21..87, y 21..87). -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <group
-        android:translateX="-3.5"
-        android:translateY="-3.5">
-        <path
-            android:fillColor="#25F4EE"
-            android:pathData="M45,35L45,73L77,54Z"
-            android:strokeColor="#25F4EE"
-            android:strokeLineJoin="round"
-            android:strokeWidth="5" />
-    </group>
-    <group
-        android:translateX="3.5"
-        android:translateY="3.5">
-        <path
-            android:fillColor="#FE2C55"
-            android:pathData="M45,35L45,73L77,54Z"
-            android:strokeColor="#FE2C55"
-            android:strokeLineJoin="round"
-            android:strokeWidth="5" />
-    </group>
+    <!-- left loop -->
+    <path
+        android:pathData="M54,54C46,40 28,38 28,54C28,70 46,68 54,54"
+        android:strokeColor="#25F4EE"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="7" />
+    <!-- right loop -->
+    <path
+        android:pathData="M54,54C62,40 80,38 80,54C80,70 62,68 54,54"
+        android:strokeColor="#FE2C55"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="7" />
+    <!-- play mark -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M45,35L45,73L77,54Z"
+        android:pathData="M50,47L50,61L62,54Z"
         android:strokeColor="#FFFFFF"
         android:strokeLineJoin="round"
-        android:strokeWidth="5" />
+        android:strokeWidth="2.5" />
 </vector>

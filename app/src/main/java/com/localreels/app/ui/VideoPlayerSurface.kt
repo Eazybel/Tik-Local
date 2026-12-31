@@ -1,3 +1,5 @@
+@file:OptIn(androidx.media3.common.util.UnstableApi::class)
+
 package com.localreels.app.ui
 
 import android.content.Context
@@ -56,6 +58,7 @@ import coil3.request.ImageRequest
 import coil3.video.VideoFrameDecoder
 import coil3.video.videoFrameMillis
 import com.localreels.app.R
+import com.localreels.app.model.DisplayMode
 import com.localreels.app.model.MediaItem
 import com.localreels.app.model.MediaType
 import kotlinx.coroutines.Job
@@ -109,6 +112,8 @@ fun VideoPlayerSurface(
     onRestoreUi: () -> Unit,
     onSpeed2xChange: (active: Boolean) -> Unit,
     seekStep: SeekStepController,
+    displayMode: DisplayModeController,
+    edgeLevels: EdgeLevelsController,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -218,14 +223,20 @@ fun VideoPlayerSurface(
                         }
                     },
                 )
-            },
+            }
+            // Innermost, so it sees a drag first: edge swipes adjust brightness / volume, the centre stays the pager's.
+            .edgeLevelSwipes(edgeLevels, brightnessEnabled = true),
     ) {
         if (player != null) {
             AndroidView(
                 factory = { ctx ->
                     LayoutInflater.from(ctx).inflate(R.layout.view_player_surface, null, false) as PlayerView
                 },
-                update = { view -> if (view.player !== player) view.player = player },
+                update = { view ->
+                    if (view.player !== player) view.player = player
+                    val resize = displayMode.resizeMode()
+                    if (view.resizeMode != resize) view.resizeMode = resize
+                },
                 onRelease = { view -> view.player = null },
                 modifier = Modifier.fillMaxSize(),
             )
@@ -235,7 +246,11 @@ fun VideoPlayerSurface(
             model = remember(video.key) { thumbnailRequest(context, video) },
             contentDescription = null,
             imageLoader = thumbnailLoader,
-            contentScale = ContentScale.Fit,
+            contentScale = when (displayMode.mode) {
+                DisplayMode.FIT -> ContentScale.Fit
+                DisplayMode.CROP -> ContentScale.Crop
+                DisplayMode.FILL -> ContentScale.FillBounds
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = thumbnailAlpha.value },

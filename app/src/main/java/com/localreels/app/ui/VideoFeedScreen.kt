@@ -51,6 +51,8 @@ import com.localreels.app.model.MediaItem
 import com.localreels.app.model.MediaType
 import com.localreels.app.player.ExoPlayerPool
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -97,9 +99,15 @@ fun VideoFeedScreen(
     }
 
     val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+    val displayMode = rememberDisplayModeController()
+    val slideshow = remember { SlideshowController() }
+    val edgeLevels = rememberEdgeLevelsController()
+
+    // The screen stays on only while a video is actually playing (or a photo slideshow is running).
+    DisposableEffect(view) { onDispose { view.keepScreenOn = false } }
+    LaunchedEffect(view, exoPlayerPool) {
+        combine(exoPlayerPool.keepAwake, snapshotFlow { slideshow.running }) { video, show -> video || show }
+            .collect { view.keepScreenOn = it }
     }
 
     val context = LocalContext.current
@@ -144,6 +152,10 @@ fun VideoFeedScreen(
                 selectedFolder = state.selectedFolder,
                 mediaFilter = state.mediaFilter,
                 seekStep = seekStep,
+                displayMode = displayMode,
+                slideshow = slideshow,
+                edgeLevels = edgeLevels,
+                onToggleHideUi = viewModel::toggleHideUi,
                 scrollRequest = state.scrollRequest,
                 onScrollRequestConsumed = viewModel::consumeScrollRequest,
                 overlay = { pagerState ->
@@ -175,6 +187,8 @@ fun VideoFeedScreen(
                         onMoveToFolder = viewModel::moveVideo,
                         onOpenTrash = { showTrash = true },
                         playbackSpeed = playbackSpeed,
+                        displayMode = displayMode,
+                        slideshow = slideshow,
                     )
                 },
             )
@@ -237,6 +251,10 @@ private fun FeedPager(
     selectedFolder: String?,
     mediaFilter: MediaFilter,
     seekStep: SeekStepController,
+    displayMode: DisplayModeController,
+    slideshow: SlideshowController,
+    edgeLevels: EdgeLevelsController,
+    onToggleHideUi: () -> Unit,
     scrollRequest: ScrollRequest?,
     onScrollRequestConsumed: (Long) -> Unit,
     overlay: @Composable (PagerState) -> Unit,
@@ -336,6 +354,21 @@ private fun FeedPager(
         onDispose { pool.onVideoEnded = null }
     }
 
+    // Photo slideshow: after a few seconds on a photo, move on. A swipe or pausing cancels the wait.
+    LaunchedEffect(pagerState, slideshow) {
+        snapshotFlow { Pair(slideshow.running, pagerState.settledPage) }
+            .collectLatest { (running, page) ->
+                val items = latestVideos
+                if (running && items.getOrNull(page)?.type == MediaType.PHOTO) {
+                    delay(SLIDESHOW_INTERVAL_MS)
+                    when {
+                        page + 1 < items.size -> pagerState.animateScrollToPage(page + 1)
+                        items.size > 1 -> pagerState.scrollToPage(0)
+                    }
+                }
+            }
+    }
+
     // Background / foreground.
     // ON_PAUSE (not just ON_STOP) so calls, split-screen and system dialogs also silence playback.
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
@@ -374,14 +407,36 @@ private fun FeedPager(
             ),
         ) { page ->
             val video = videos[page]
-            if (video.type != MediaType.VIDEO) {
-                MediaPlaceholderPage(
-                    item = video,
-                    isUiHidden = isUiHidden,
-                    thumbnailLoader = thumbnailLoader,
-                    onRestoreUi = onRestoreUi,
-                )
-                return@VerticalPager
+            when (video.type) {
+                MediaType.PHOTO -> {
+                    PhotoPage(
+                        item = video,
+                        isCurrent = page == pagerState.currentPage,
+                        displayMode = displayMode,
+                        thumbnailLoader = thumbnailLoader,
+                        onToggleUi = onToggleHideUi,
+                    )
+                    return@VerticalPager
+                }
+                MediaType.AUDIO -> {
+                    val audioPlayer = remember(revision, video.uri, isFastFling) {
+                        if (isFastFling) null else pool.getPlayerForUri(video.uri)
+                    }
+                    AudioPage(
+                        item = video,
+                        player = audioPlayer,
+                        isCurrent = page == pagerState.currentPage,
+                        isUserPaused = pausedUri == video.uri,
+                        isUiHidden = isUiHidden,
+                        thumbnailLoader = thumbnailLoader,
+                        onUserPausedChange = { paused -> pausedUri = if (paused) video.uri else null },
+                        onRestoreUi = onRestoreUi,
+                        seekStep = seekStep,
+                        edgeLevels = edgeLevels,
+                    )
+                    return@VerticalPager
+                }
+                MediaType.VIDEO -> Unit
             }
             // URI lookup + revision: the right player is found even before prepareWindow reruns after a delete.
             val player = remember(revision, video.uri, isFastFling) {
@@ -399,9 +454,14 @@ private fun FeedPager(
                 onRestoreUi = onRestoreUi,
                 onSpeed2xChange = onSpeed2xChange,
                 seekStep = seekStep,
+                displayMode = displayMode,
+                edgeLevels = edgeLevels,
             )
         }
 
+        EdgeLevelIndicator(edgeLevels)
         overlay(pagerState)
     }
 }
+
+private const val SLIDESHOW_INTERVAL_MS = 4_500L

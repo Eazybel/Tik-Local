@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.localreels.app.model.DisplayMode
 import com.localreels.app.model.MediaFilter
 import com.localreels.app.model.PlaybackMode
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +36,7 @@ class PreferencesManager(context: Context) {
         val SEEK_STEP_SECONDS = intPreferencesKey("seek_step_seconds")
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val MEDIA_FILTER = stringPreferencesKey("media_filter")
+        val DISPLAY_MODE = stringPreferencesKey("display_mode")
         val PINNED_FOLDERS = stringPreferencesKey("pinned_folders") // ordered, '\n'-separated
         val FAVORITE_URIS = stringSetPreferencesKey("favorite_uris")
         val TRASHED_URIS = stringSetPreferencesKey("trashed_uris")
@@ -113,6 +115,15 @@ class PreferencesManager(context: Context) {
 
     suspend fun setMediaFilter(filter: MediaFilter) {
         store.edit { it[Keys.MEDIA_FILTER] = filter.name }
+    }
+
+    // ---- Video aspect mode (Fit / Crop / Fill); photos use Fit and Crop ----
+    val displayMode: Flow<DisplayMode> = data.map { prefs ->
+        prefs[Keys.DISPLAY_MODE]?.let { name -> DisplayMode.entries.firstOrNull { it.name == name } } ?: DisplayMode.FIT
+    }.distinctUntilChanged()
+
+    suspend fun setDisplayMode(mode: DisplayMode) {
+        store.edit { it[Keys.DISPLAY_MODE] = mode.name }
     }
 
     // ---- Pinned destination folders (max 3, order preserved) ----

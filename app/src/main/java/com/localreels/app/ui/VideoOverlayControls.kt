@@ -45,6 +45,8 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.RepeatOne
@@ -82,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.exoplayer.ExoPlayer
 import com.localreels.app.model.FolderItem
+import com.localreels.app.model.DisplayMode
 import com.localreels.app.model.MediaFilter
 import com.localreels.app.model.MediaItem
 import com.localreels.app.model.MediaType
@@ -130,6 +133,8 @@ fun VideoOverlayControls(
     onMoveToFolder: (MediaItem, String) -> Unit,
     onOpenTrash: () -> Unit,
     playbackSpeed: PlaybackSpeedController,
+    displayMode: DisplayModeController,
+    slideshow: SlideshowController,
     modifier: Modifier = Modifier,
 ) {
     val uiAlpha = animateFloatAsState(if (isUiHidden) 0f else 1f, tween(220), label = "uiAlpha")
@@ -157,6 +162,8 @@ fun VideoOverlayControls(
                 enabled = interactive,
                 onSelectFolder = onSelectFolder,
                 onOpenTrash = onOpenTrash,
+                displayMode = displayMode,
+                slideshow = slideshow,
             )
             BottomStack(
                 video = video,
@@ -232,7 +239,10 @@ private fun BoxScope.TopBar(
     enabled: Boolean,
     onSelectFolder: (String?) -> Unit,
     onOpenTrash: () -> Unit,
+    displayMode: DisplayModeController,
+    slideshow: SlideshowController,
 ) {
+    val haptics = LocalHapticFeedback.current
     Column(
         Modifier
             .align(Alignment.TopStart)
@@ -300,6 +310,49 @@ private fun BoxScope.TopBar(
                             maxLines = 1,
                             modifier = Modifier.padding(horizontal = 8.dp),
                         )
+                    }
+                }
+                if (video.type != MediaType.AUDIO) {
+                    // Video: Fit / Crop / Fill. Photo: Fit / Fill (crop). Hidden for audio.
+                    val isPhoto = video.type == MediaType.PHOTO
+                    Spacer(Modifier.size(6.dp))
+                    GlassPill(
+                        modifier = Modifier.height(24.dp),
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            displayMode.cycle(isPhoto)
+                        },
+                        enabled = enabled,
+                    ) {
+                        Text(
+                            text = when (displayMode.mode) {
+                                DisplayMode.FIT -> "Fit"
+                                DisplayMode.CROP -> if (isPhoto) "Fill" else "Crop"
+                                DisplayMode.FILL -> "Fill"
+                            },
+                            color = if (displayMode.mode == DisplayMode.FIT) Color.White else Accent,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                    }
+                    if (isPhoto) {
+                        Spacer(Modifier.size(6.dp))
+                        GlassPill(
+                            modifier = Modifier.height(24.dp),
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                slideshow.toggle()
+                            },
+                            enabled = enabled,
+                        ) {
+                            Icon(
+                                imageVector = if (slideshow.running) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (slideshow.running) "Pause slideshow" else "Start slideshow",
+                                tint = if (slideshow.running) Accent else Color.White,
+                                modifier = Modifier.padding(horizontal = 6.dp).size(16.dp),
+                            )
+                        }
                     }
                 }
             }
