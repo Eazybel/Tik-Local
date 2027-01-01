@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Headset
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Delete
@@ -135,6 +136,7 @@ fun VideoOverlayControls(
     playbackSpeed: PlaybackSpeedController,
     displayMode: DisplayModeController,
     slideshow: SlideshowController,
+    backgroundPlay: BackgroundPlayController,
     modifier: Modifier = Modifier,
 ) {
     val uiAlpha = animateFloatAsState(if (isUiHidden) 0f else 1f, tween(220), label = "uiAlpha")
@@ -164,6 +166,7 @@ fun VideoOverlayControls(
                 onOpenTrash = onOpenTrash,
                 displayMode = displayMode,
                 slideshow = slideshow,
+                backgroundPlay = backgroundPlay,
             )
             BottomStack(
                 video = video,
@@ -241,6 +244,7 @@ private fun BoxScope.TopBar(
     onOpenTrash: () -> Unit,
     displayMode: DisplayModeController,
     slideshow: SlideshowController,
+    backgroundPlay: BackgroundPlayController,
 ) {
     val haptics = LocalHapticFeedback.current
     Column(
@@ -335,6 +339,25 @@ private fun BoxScope.TopBar(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 8.dp),
                         )
+                    }
+                    if (video.type == MediaType.VIDEO) {
+                        // Background play: keep this video's audio going when the screen turns off.
+                        Spacer(Modifier.size(6.dp))
+                        GlassPill(
+                            modifier = Modifier.height(24.dp),
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                backgroundPlay.toggle()
+                            },
+                            enabled = enabled,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Headset,
+                                contentDescription = if (backgroundPlay.enabled) "Background play on" else "Background play off",
+                                tint = if (backgroundPlay.enabled) Accent else Color.White.copy(alpha = 0.7f),
+                                modifier = Modifier.padding(horizontal = 6.dp).size(16.dp),
+                            )
+                        }
                     }
                     if (isPhoto) {
                         Spacer(Modifier.size(6.dp))

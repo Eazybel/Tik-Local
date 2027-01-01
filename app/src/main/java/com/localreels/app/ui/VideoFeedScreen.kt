@@ -2,6 +2,11 @@ package com.localreels.app.ui
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.content.ContextCompat
+import android.os.Build
+import android.content.pm.PackageManager
+import android.Manifest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -43,12 +48,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.ImageLoader
 import com.localreels.app.model.MediaFilter
 import com.localreels.app.model.MediaItem
 import com.localreels.app.model.MediaType
+import com.localreels.app.playback.PlaybackBridge
 import com.localreels.app.player.ExoPlayerPool
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -102,6 +109,7 @@ fun VideoFeedScreen(
     val displayMode = rememberDisplayModeController()
     val slideshow = remember { SlideshowController() }
     val edgeLevels = rememberEdgeLevelsController()
+    val backgroundPlay = rememberBackgroundPlayController()
 
     // The screen stays on only while a video is actually playing (or a photo slideshow is running).
     DisposableEffect(view) { onDispose { view.keepScreenOn = false } }
@@ -111,6 +119,17 @@ fun VideoFeedScreen(
     }
 
     val context = LocalContext.current
+    // Android 13+ needs a runtime OK for the playback notification; asked once, the first time it would show.
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    var askedNotification by rememberSaveable { mutableStateOf(false) }
+    val requestNotificationPermission: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= 33 && !askedNotification &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotification = true
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     // Installs upgraded from video-only have just the video permission: picking Photo or Audio asks for the rest.
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         viewModel.refresh()
@@ -155,6 +174,8 @@ fun VideoFeedScreen(
                 displayMode = displayMode,
                 slideshow = slideshow,
                 edgeLevels = edgeLevels,
+                backgroundPlay = backgroundPlay,
+                onNeedNotificationPermission = requestNotificationPermission,
                 onToggleHideUi = viewModel::toggleHideUi,
                 scrollRequest = state.scrollRequest,
                 onScrollRequestConsumed = viewModel::consumeScrollRequest,
@@ -189,6 +210,7 @@ fun VideoFeedScreen(
                         playbackSpeed = playbackSpeed,
                         displayMode = displayMode,
                         slideshow = slideshow,
+                        backgroundPlay = backgroundPlay,
                     )
                 },
             )
@@ -254,6 +276,8 @@ private fun FeedPager(
     displayMode: DisplayModeController,
     slideshow: SlideshowController,
     edgeLevels: EdgeLevelsController,
+    backgroundPlay: BackgroundPlayController,
+    onNeedNotificationPermission: () -> Unit,
     onToggleHideUi: () -> Unit,
     scrollRequest: ScrollRequest?,
     onScrollRequestConsumed: (Long) -> Unit,
@@ -340,19 +364,72 @@ private fun FeedPager(
             }
     }
 
-    // Auto-advance when a video ends while looping is off.
+    // Moves to the next/previous item. With the UI visible it scrolls the pager; with the screen off there are no
+    // frames to animate, so the pool is advanced directly and the pager catches up on resume.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun advance(delta: Int, wrap: Boolean) {
+        val items = latestVideos
+        if (items.isEmpty()) return
+        val uiVisible = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val from = if (uiVisible) pagerState.currentPage else pool.currentIndexValue.takeIf { it >= 0 } ?: pagerState.currentPage
+        var target = from + delta
+        if (!uiVisible) while (target in items.indices && items[target].type == MediaType.PHOTO) target += delta
+        if (target !in items.indices) {
+            if (!wrap || delta < 0 || items.size < 2) return
+            target = 0
+            if (!uiVisible) while (target in items.indices && items[target].type == MediaType.PHOTO) target++
+            if (target !in items.indices) return
+        }
+        if (uiVisible) {
+            scope.launch { if (target == 0 && delta > 0) pagerState.scrollToPage(0) else pagerState.animateScrollToPage(target) }
+        } else {
+            pool.prepareWindow(items, target, 0L)
+            preparedPage = target
+        }
+    }
+
+    // Auto-advance when an item ends while looping is off (end of list wraps to the top).
     DisposableEffect(pool, pagerState) {
-        pool.onVideoEnded = {
-            val next = pagerState.currentPage + 1
-            if (!latestIsLooping) {
+        pool.onVideoEnded = { if (!latestIsLooping) advance(1, wrap = true) }
+        PlaybackBridge.onSkip = { delta -> advance(delta, wrap = true) }
+        onDispose {
+            pool.onVideoEnded = null
+            PlaybackBridge.onSkip = null
+        }
+    }
+
+    // Background playback: audio always, video when the toggle is on. The service runs only while one of those
+    // is playing (or was paused from the notification a moment ago) and is stopped the instant it isn't.
+    val appContext = context.applicationContext
+    val latestNeedNotification by rememberUpdatedState(onNeedNotificationPermission)
+    LaunchedEffect(pool, backgroundPlay) {
+        combine(
+            pool.revision,
+            pool.playing,
+            snapshotFlow { backgroundPlay.enabled },
+            lifecycle.currentStateFlow,
+        ) { _, playing, bg, state -> Triple(playing, bg, state) }
+            .collectLatest { (playing, bg, state) ->
+                val item = pool.currentItem
+                val player = pool.currentPlayer
+                val eligible = item != null && player != null &&
+                    (item.type == MediaType.AUDIO || (item.type == MediaType.VIDEO && bg))
+                val inBackground = !state.isAtLeast(Lifecycle.State.STARTED)
                 when {
-                    next < latestVideos.size -> scope.launch { pagerState.animateScrollToPage(next) }
-                    latestVideos.size > 1 -> scope.launch { pagerState.scrollToPage(0) } // end of list: wrap to the top
+                    !eligible -> PlaybackBridge.detach(appContext)
+                    playing || inBackground -> {
+                        latestNeedNotification()
+                        PlaybackBridge.attach(appContext, player!!, item!!)
+                        if (inBackground && !playing) {
+                            delay(BACKGROUND_IDLE_STOP_MS) // paused from the lock screen and forgotten
+                            PlaybackBridge.detach(appContext)
+                        }
+                    }
+                    else -> PlaybackBridge.detach(appContext) // paused while the app is open: nothing to show
                 }
             }
-        }
-        onDispose { pool.onVideoEnded = null }
     }
+    DisposableEffect(Unit) { onDispose { PlaybackBridge.detach(appContext) } }
 
     // Photo slideshow: after a few seconds on a photo, move on. A swipe or pausing cancels the wait.
     LaunchedEffect(pagerState, slideshow) {
@@ -375,11 +452,22 @@ private fun FeedPager(
         latestVideos.getOrNull(pagerState.currentPage)?.let { video ->
             latestOnSaveResume(video.uri.toString(), pool.getPlayerForUri(video.uri)?.currentPosition ?: 0L)
         }
-        pool.pauseAll()
+        // Background playback keeps going; everything else goes quiet.
+        if (!(PlaybackBridge.isAttached && pool.playing.value)) pool.pauseAll()
     }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        val video = latestVideos.getOrNull(pagerState.currentPage)
-        if (video != null && pausedUri != video.uri) pool.resumeCurrent()
+        // Background skips moved the pool without the pager: catch the pager up.
+        val index = pool.currentIndexValue
+        if (index >= 0 && index != pagerState.currentPage && index in latestVideos.indices) {
+            scope.launch { pagerState.scrollToPage(index) }
+        }
+        val video = latestVideos.getOrNull(if (index >= 0) index else pagerState.currentPage)
+        when {
+            video == null -> Unit
+            // Kept playing (or was paused from the notification) in the background: just mirror its state.
+            PlaybackBridge.isAttached -> pausedUri = if (pool.currentPlayer?.playWhenReady == false) video.uri else null
+            pausedUri != video.uri -> pool.resumeCurrent()
+        }
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black)) {
@@ -465,3 +553,4 @@ private fun FeedPager(
 }
 
 private const val SLIDESHOW_INTERVAL_MS = 4_500L
+private const val BACKGROUND_IDLE_STOP_MS = 180_000L

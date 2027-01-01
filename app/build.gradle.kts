@@ -69,6 +69,7 @@ dependencies {
     // Media3
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.session)
 
     // Coil (video frame thumbnails from local URIs)
     implementation(libs.coil.compose)

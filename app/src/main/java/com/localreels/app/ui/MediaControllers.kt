@@ -115,6 +115,9 @@ class EdgeLevelsController(context: Context) {
     var indicatorLevel by mutableFloatStateOf(0f)
         private set
 
+    /** Non-null while a drag is locked onto an edge; drives the highlight bar along that edge. */
+    var dragKind by mutableStateOf<Kind?>(null)
+
     /** Bumped on every adjustment; the indicator fades out a moment after it stops changing. */
     var tick by mutableIntStateOf(0)
         private set
@@ -169,7 +172,7 @@ fun rememberEdgeLevelsController(): EdgeLevelsController {
 
 /**
  * Left edge: brightness (when [brightnessEnabled]). Right edge: volume. Only a vertical drag that starts in the
- * outer 12% of the screen (and not near the very top or bottom) is claimed; everything else, including every
+ * outer 9% of the screen (and not near the very top or bottom) is claimed; everything else, including every
  * drag that starts in the centre, is left alone for the pager.
  */
 internal fun Modifier.edgeLevelSwipes(controller: EdgeLevelsController, brightnessEnabled: Boolean): Modifier =
@@ -182,34 +185,42 @@ internal fun Modifier.edgeLevelSwipes(controller: EdgeLevelsController, brightne
             val y = down.position.y
             if (y < h * 0.18f || y > h * 0.82f) return@awaitEachGesture
             val kind = when {
-                x > w * 0.88f -> EdgeLevelsController.Kind.VOLUME
-                brightnessEnabled && x < w * 0.12f -> EdgeLevelsController.Kind.BRIGHTNESS
+                x > w * 0.91f -> EdgeLevelsController.Kind.VOLUME
+                brightnessEnabled && x < w * 0.09f -> EdgeLevelsController.Kind.BRIGHTNESS
                 else -> return@awaitEachGesture
             }
+            // Must be the normal touch slop: the pager claims a vertical drag at exactly that distance, so any larger
+            // threshold would always lose to it. Instead the drag must be almost purely vertical to lock; taps and
+            // diagonal grazes fall through to the pager.
             val slop = viewConfiguration.touchSlop
             var totalX = 0f
             var totalY = 0f
             var locked = false
-            while (true) {
-                val event = awaitPointerEvent()
-                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                if (!change.pressed || event.changes.size > 1) break
-                if (!locked && change.isConsumed) break
-                val delta = change.positionChange()
-                if (!locked) {
-                    totalX += delta.x
-                    totalY += delta.y
-                    when {
-                        abs(totalY) > slop && abs(totalY) > abs(totalX) * 2f -> {
-                            locked = true
-                            controller.begin(kind)
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed || event.changes.size > 1) break
+                    if (!locked && change.isConsumed) break
+                    val delta = change.positionChange()
+                    if (!locked) {
+                        totalX += delta.x
+                        totalY += delta.y
+                        when {
+                            abs(totalY) > slop && abs(totalY) > abs(totalX) * 3f -> {
+                                locked = true
+                                controller.begin(kind)
+                                controller.dragKind = kind
+                            }
+                            abs(totalX) > slop -> break
+                            else -> continue
                         }
-                        abs(totalX) > slop -> break
-                        else -> continue
                     }
+                    change.consume()
+                    controller.adjust(kind, -delta.y / (h * 0.6f))
                 }
-                change.consume()
-                controller.adjust(kind, -delta.y / (h * 0.6f))
+            } finally {
+                controller.dragKind = null
             }
         }
     }
@@ -225,9 +236,20 @@ fun EdgeLevelIndicator(controller: EdgeLevelsController, modifier: Modifier = Mo
             alpha.animateTo(0f)
         }
     }
-    if (controller.tick == 0) return
+    val dragging = controller.dragKind
+    if (controller.tick == 0 && dragging == null) return
     val isBrightness = controller.indicatorKind == EdgeLevelsController.Kind.BRIGHTNESS
     Box(modifier.fillMaxSize()) {
+        // Subtle highlight along the edge being dragged, so it is clear the swipe is adjusting a level.
+        if (dragging != null) {
+            Box(
+                modifier = Modifier
+                    .align(if (dragging == EdgeLevelsController.Kind.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
+                    .fillMaxHeight(0.64f)
+                    .width(3.dp)
+                    .background(Color.White.copy(alpha = 0.45f), RoundedCornerShape(2.dp)),
+            )
+        }
         Box(
             modifier = Modifier
                 .align(if (isBrightness) Alignment.CenterStart else Alignment.CenterEnd)
@@ -263,4 +285,30 @@ internal fun DisplayModeController.resizeMode(): Int = when (mode) {
     DisplayMode.FIT -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
     DisplayMode.CROP -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_ZOOM
     DisplayMode.FILL -> androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FILL
+}
+
+/** Persisted "keep a video's audio playing when the screen turns off" switch (audio files always do). */
+@Stable
+class BackgroundPlayController(context: Context) {
+    private val prefs = PreferencesManager(context.applicationContext)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    var enabled by mutableStateOf(false)
+        private set
+
+    init {
+        scope.launch { enabled = prefs.backgroundPlay.first() }
+    }
+
+    fun toggle() {
+        enabled = !enabled
+        val value = enabled
+        scope.launch { prefs.setBackgroundPlay(value) }
+    }
+}
+
+@Composable
+fun rememberBackgroundPlayController(): BackgroundPlayController {
+    val context = LocalContext.current
+    return remember(context) { BackgroundPlayController(context) }
 }

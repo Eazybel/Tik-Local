@@ -27,3 +27,7 @@
 
 # Keep line numbers in crash reports.
 -keepattributes SourceFile,LineNumberTable
+
+# Media3 session: the background-playback service and its notification machinery.
+-keep class androidx.media3.session.** { *; }
+-keep class com.localreels.app.playback.PlaybackService { *; }

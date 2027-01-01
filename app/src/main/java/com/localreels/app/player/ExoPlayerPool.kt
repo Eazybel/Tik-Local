@@ -55,6 +55,20 @@ class ExoPlayerPool(context: Context) {
     /** Increments whenever the index-to-player assignment may have changed. */
     val revision: StateFlow<Long> = _revision.asStateFlow()
 
+    private val _playing = MutableStateFlow(false)
+
+    /** True while the current item (video or audio) is actually playing. */
+    val playing: StateFlow<Boolean> = _playing.asStateFlow()
+
+    /** The player of the current item, or null (photo page, nothing selected). */
+    val currentPlayer: ExoPlayer? get() = currentSlot?.player
+
+    /** Index of the current item in the list last given to [prepareWindow], or -1. */
+    val currentIndexValue: Int get() = currentIndex
+
+    /** The current item, or null. */
+    val currentItem: LocalMedia? get() = videos.getOrNull(currentIndex)
+
     private val _keepAwake = MutableStateFlow(false)
 
     /** True while the current item is a video that is actually playing: the screen should not dim then. */
@@ -177,6 +191,7 @@ class ExoPlayerPool(context: Context) {
         slots.clear()
         currentSlot = null
         _keepAwake.value = false
+        _playing.value = false
         currentIndex = -1
         videos = emptyList()
         bumpRevision()
@@ -236,6 +251,7 @@ class ExoPlayerPool(context: Context) {
     private fun updateKeepAwake() {
         val slot = currentSlot
         _keepAwake.value = slot != null && slot.isVideo && slot.player.isPlaying
+        _playing.value = slot != null && slot.player.isPlaying
     }
 
     private fun repeatMode() = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF

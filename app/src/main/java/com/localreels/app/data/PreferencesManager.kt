@@ -37,6 +37,7 @@ class PreferencesManager(context: Context) {
         val PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
         val MEDIA_FILTER = stringPreferencesKey("media_filter")
         val DISPLAY_MODE = stringPreferencesKey("display_mode")
+        val BACKGROUND_PLAY = booleanPreferencesKey("background_play")
         val PINNED_FOLDERS = stringPreferencesKey("pinned_folders") // ordered, '\n'-separated
         val FAVORITE_URIS = stringSetPreferencesKey("favorite_uris")
         val TRASHED_URIS = stringSetPreferencesKey("trashed_uris")
@@ -124,6 +125,13 @@ class PreferencesManager(context: Context) {
 
     suspend fun setDisplayMode(mode: DisplayMode) {
         store.edit { it[Keys.DISPLAY_MODE] = mode.name }
+    }
+
+    // ---- Keep playing a video's audio when the screen turns off. Audio files always continue. ----
+    val backgroundPlay: Flow<Boolean> = data.map { it[Keys.BACKGROUND_PLAY] ?: false }.distinctUntilChanged()
+
+    suspend fun setBackgroundPlay(enabled: Boolean) {
+        store.edit { it[Keys.BACKGROUND_PLAY] = enabled }
     }
 
     // ---- Pinned destination folders (max 3, order preserved) ----
